@@ -1,0 +1,7 @@
+*.rds
+*.rda
+*.RData
+*.Rdata
+*.tar.gz
+.Rhistory
+private_data/

@@ -1,0 +1,3 @@
+^private_data($|/)
+\.(rds|rda|rdata|tar\.gz)$
+^\.gitignore$
