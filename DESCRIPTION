@@ -1,0 +1,25 @@
+Package: scLRcomm
+Type: Package
+Title: Bayesian Ligand-Receptor Communication from Single-Cell Counts
+Version: 0.0.4
+Authors@R: person("Xu", "Guo", email = "xu.guo@st-annes.ox.ac.uk",
+    role = c("aut", "cre"))
+Description: Prepares single-cell count data and fits a hierarchical
+    ligand-receptor communication model with CmdStan. The model shares gene
+    effects among pairs with a common ligand or receptor. It estimates
+    directed cell-type communication potentials and recovers single-cell
+    ligand and receptor states from the posterior.
+License: file LICENSE
+Encoding: UTF-8
+Imports:
+    Matrix,
+    matrixStats,
+    methods,
+    posterior,
+    stats,
+    tools,
+    utils
+Suggests:
+    cmdstanr (>= 0.8.0)
+Additional_repositories: https://stan-dev.r-universe.dev
+SystemRequirements: CmdStan with a C++ toolchain (for model fitting)
