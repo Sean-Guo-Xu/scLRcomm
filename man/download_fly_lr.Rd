@@ -11,19 +11,19 @@ download_fly_lr(url = paste0(
 a \code{file://} URL for an identical local copy may also be used.}
 }
 \description{
-Downloads the full FlyPhoneDB2 ligand-receptor table for the fruit fly.
-The snapshot includes the source's high-, moderate- and low-confidence records.
+Downloads the pinned FlyPhoneDB2 ligand-receptor table for the fruit fly,
+checks its checksum, and matches each directed pair to the group in
+\code{\link{fly_lr_pairs}}. The snapshot includes the source's high-,
+moderate- and low-confidence records.
 }
 \value{
-A base R data frame with two character columns, \code{ligand} and
-\code{receptor}, containing gene symbols. Incomplete pairs and repeated
-directed pairs are removed, retaining the first occurrence in source order.
-Capitalisation, punctuation, self-pairs and genes with more than one role
-are preserved.
+A base R data frame with three character columns, \code{ligand},
+\code{receptor}, and \code{group}. Each distinct, complete directed pair
+appears once in first-occurrence order. Self-pairs have an \code{NA} group.
 }
 \details{
-For \code{\link{fit_communication}}, select pairs present in the expression
-matrix and with a single role for each gene in the selected group.
+The same annotated table is available offline as \code{scLRcomm::fly_lr_pairs}.
+See \code{\link{fly_lr_pairs}} for group definitions and a fitting example.
 }
 \references{
 \doi{10.1016/j.csbj.2025.06.032}

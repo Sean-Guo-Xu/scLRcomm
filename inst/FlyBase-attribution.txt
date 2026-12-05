@@ -1,0 +1,10 @@
+The scLRcomm Drosophila fitting-group annotation uses selected gene group
+memberships curated by the FlyBase Consortium and additional publications.
+scLRcomm matched receptor-side gene symbols to these sources and used the
+resulting family and pathway labels to construct compatible fitting groups.
+Per-symbol source URLs are provided in data-raw/receptor_families.tsv in
+the source repository. Sources were consulted on 5 December 2026.
+
+FlyBase data and annotations are available under CC BY 4.0.
+https://wiki.flybase.org/wiki/FlyBase:CitationAndGuides
+https://creativecommons.org/licenses/by/4.0/

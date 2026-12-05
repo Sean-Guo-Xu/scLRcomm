@@ -1,7 +1,7 @@
 Package: scLRcomm
 Type: Package
 Title: Bayesian Ligand-Receptor Communication from Single-Cell Counts
-Version: 0.0.6
+Version: 0.0.7
 Authors@R: person("Xu", "Guo", email = "xu.guo@st-annes.ox.ac.uk",
     role = c("aut", "cre"))
 Description: Prepares single-cell count data and fits a hierarchical
@@ -11,6 +11,7 @@ Description: Prepares single-cell count data and fits a hierarchical
     ligand and receptor states from the posterior.
 License: file LICENSE
 Encoding: UTF-8
+LazyData: true
 Imports:
     Matrix,
     matrixStats,

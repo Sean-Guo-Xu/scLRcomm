@@ -11,7 +11,16 @@ download_fly_lr <- function(url = paste0(
   }
   db <- new.env(parent = emptyenv())
   load(archive, envir = db)
-  flyphone_pairs(db$V2A)
+  pairs <- flyphone_pairs(db$V2A)
+  utils::data("fly_lr_pairs", package = "scLRcomm", envir = db)
+  annotation <- db$fly_lr_pairs
+  pair_key <- function(x) paste(x$ligand, x$receptor, sep = "\t")
+  index <- match(pair_key(pairs), pair_key(annotation))
+  if (nrow(pairs) != nrow(annotation) || anyNA(index) || anyDuplicated(index)) {
+    stop("The downloaded pairs do not match the bundled scLRcomm annotation.", call. = FALSE)
+  }
+  pairs$group <- annotation$group[index]
+  pairs
 }
 
 flyphone_pairs <- function(records) {
