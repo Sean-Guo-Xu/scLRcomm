@@ -32,9 +32,12 @@ flyphone_pairs <- function(records) {
                       receptor = trimws(as.character(records[["Gene_receptor"]])),
                       stringsAsFactors = FALSE)
   keep <- !is.na(pairs$ligand) & nzchar(pairs$ligand) &
-          !is.na(pairs$receptor) & nzchar(pairs$receptor)
+          !is.na(pairs$receptor) & nzchar(pairs$receptor) &
+          pairs$ligand != pairs$receptor
   pairs <- unique(pairs[keep, , drop = FALSE])
-  if (!nrow(pairs)) stop("FlyPhoneDB2 contains no complete gene pairs.", call. = FALSE)
+  if (!nrow(pairs)) {
+    stop("FlyPhoneDB2 contains no complete pairs with distinct ligand and receptor genes.", call. = FALSE)
+  }
   rownames(pairs) <- NULL
   pairs
 }

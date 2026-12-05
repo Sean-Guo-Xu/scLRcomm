@@ -18,8 +18,9 @@ moderate- and low-confidence records.
 }
 \value{
 A base R data frame with three character columns, \code{ligand},
-\code{receptor}, and \code{group}. Each distinct, complete directed pair
-appears once in first-occurrence order. Self-pairs have an \code{NA} group.
+\code{receptor}, and \code{group}. It contains the 1,754 distinct directed
+pairs with two different gene symbols, each in first-occurrence order
+with its assigned fitting group.
 }
 \details{
 The same annotated table is available offline as \code{scLRcomm::fly_lr_pairs}.

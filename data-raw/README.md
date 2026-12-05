@@ -1,10 +1,10 @@
 # Drosophila fitting groups
 
-The package dataset `fly_lr_pairs` contains 1,798 distinct directed gene pairs in their original FlyPhoneDB2 order. Its extra column `group` is assigned by scLRcomm. The 44 self-pairs have a missing group because a gene can have only one role within a fit.
+The package dataset `fly_lr_pairs` contains 1,754 distinct directed gene pairs in their original FlyPhoneDB2 order. scLRcomm excludes 44 pairs whose ligand and receptor have the same gene symbol because each gene can have only one role within a fit. The `group` column gives the fitting group for every retained pair.
 
 ## How groups are assigned
 
-1. Remove self-pairs from the grouping step. Collect receptors with identical sets of candidate ligands into a single block. This produces 358 blocks, which are kept intact.
+1. In the filtered pair table, collect receptors with identical sets of candidate ligands into a single block. This produces 358 blocks, which are kept intact.
 2. Assign a receptor-family label if **every** receptor in a block has the same documented family in [receptor_families.tsv](receptor_families.tsv). The map covers 153 receptor-side symbols in 36 families. It includes molecular families such as peptidases and glycosyltransferases.
 3. Otherwise, use a FlyPhoneDB2 receptor-pathway label if every receptor has exactly one informative label and all agree. The rule considers all original records and ignores missing labels and `other`. Multiple named pathways for a receptor prevent assignment by this rule. Blocks without a consensus keep their original `set_NNN` identifier.
 4. Combine blocks bearing the same label in baseline order. Put each block in the first group where all ligand symbols remain distinct from all receptor symbols. If multiple groups are needed, append `__part01`, `__part02`, and so on.

@@ -28,17 +28,16 @@ consensus <- function(x) {
 
 # Receptors with the exact same non-self ligand set form one indivisible block.
 # Radix order of the first receptor fixes baseline IDs across locales and runs.
-eligible <- which(pairs$ligand != pairs$receptor)
-receptors <- ordered_unique(pairs$receptor[eligible])
-ligand_sets <- split(pairs$ligand[eligible], factor(pairs$receptor[eligible], levels = receptors))
+receptors <- ordered_unique(pairs$receptor)
+ligand_sets <- split(pairs$ligand, factor(pairs$receptor, levels = receptors))
 stopifnot(!any(grepl("|", pairs$ligand, fixed = TRUE)))
 keys <- vapply(ligand_sets, function(x) paste(ordered_unique(x), collapse = "|"), character(1))
 base_ids <- sprintf("set_%03d", seq_along(unique(keys)))
 receptor_block <- setNames(base_ids[match(keys, unique(keys))], receptors)
-blocks <- split(eligible, factor(receptor_block[pairs$receptor[eligible]], levels = base_ids))
+blocks <- split(seq_len(nrow(pairs)), factor(receptor_block[pairs$receptor], levels = base_ids))
 block_ligands <- lapply(blocks, function(i) ordered_unique(pairs$ligand[i]))
 block_receptors <- lapply(blocks, function(i) ordered_unique(pairs$receptor[i]))
-stopifnot(nrow(pairs) == 1798L, length(eligible) == 1754L, length(blocks) == 358L)
+stopifnot(nrow(pairs) == 1754L, all(pairs$ligand != pairs$receptor), length(blocks) == 358L)
 
 # Preserve every named annotation on duplicate records before taking a consensus.
 # An absent or multiply annotated receptor cannot establish a shared pathway.
@@ -85,11 +84,10 @@ for (label in unique(candidate[duplicated(candidate)])) {
   if (length(bins) > 1L) group[members] <- sprintf("%s__part%02d", label, assigned)
 }
 
-pairs$group <- rep(NA_character_, nrow(pairs))
-pairs$group[eligible] <- unname(setNames(group, base_ids)[receptor_block[pairs$receptor[eligible]]])
-by_group <- split(eligible, pairs$group[eligible])
+pairs$group <- unname(setNames(group, base_ids)[receptor_block[pairs$receptor]])
+by_group <- split(seq_len(nrow(pairs)), pairs$group)
 stopifnot(!anyDuplicated(pairs[c("ligand", "receptor")]),
-          identical(which(!is.na(pairs$group)), eligible),
+          !anyNA(pairs$group), length(by_group) == 289L,
           all(vapply(by_group, function(i) !any(pairs$ligand[i] %in% pairs$receptor[i]), logical(1))))
 
 write_dataset <- function(tab, path) {
@@ -97,8 +95,7 @@ write_dataset <- function(tab, path) {
   # factor columns. Embed the public TSV in a data script to keep symbols
   # and group IDs character, including when called via data().
   values <- unlist(tab, use.names = FALSE)
-  values <- values[!is.na(values)]
-  stopifnot(!any(values %in% c("", "NA")),
+  stopifnot(!anyNA(values), !any(values %in% c("", "NA")),
             !any(grepl('[\t\r\n"]', values)), !any(grepl("\\", values, fixed = TRUE)))
   rows <- paste(tab$ligand, tab$receptor, tab$group, sep = "\t")
   lines <- c("# Generated from public FlyPhoneDB2 records by data-raw/build_fly_groups.R.",
@@ -136,6 +133,6 @@ if (length(args) == 4L) {
                              qmethod = "double", row.names = FALSE, na = "NA"),
            finally = close(con))
 }
-message(sprintf("%d directed pairs, %d baseline groups, %d final groups, %d self-pairs with group NA.",
-                nrow(pairs), length(blocks), length(by_group), sum(is.na(pairs$group))))
+message(sprintf("%d directed pairs, %d baseline groups, %d final groups.",
+                nrow(pairs), length(blocks), length(by_group)))
 message("Output MD5: ", unname(tools::md5sum(args[3L])))

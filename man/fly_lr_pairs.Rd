@@ -9,16 +9,16 @@ annotated and predicted interactions at different confidence levels.
 }
 \usage{fly_lr_pairs}
 \format{
-A data frame with 1,798 rows in source order and three character columns.
+A data frame with 1,754 rows in source order and three character columns.
 \describe{
   \item{ligand}{Ligand gene symbol recorded by FlyPhoneDB2.}
   \item{receptor}{Receptor gene symbol recorded by FlyPhoneDB2.}
-  \item{group}{Fitting group for this version of the table. The 44 self-pairs
-  have value \code{NA} because a gene must have one role per fit.}
+  \item{group}{Fitting group assigned to each pair in this version of the table.}
 }
 }
 \details{
-The 1,754 non-self pairs form 358 initial groups. Receptors with identical
+The table excludes 44 source pairs whose ligand and receptor have the same
+gene symbol. The remaining pairs form 358 initial groups. Receptors with identical
 sets of candidate ligands belong to the same initial group. An initial group
 gets a \code{family_} label when all its receptors belong to the same
 documented receptor family. Otherwise, a \code{pathway_} label requires
@@ -35,7 +35,7 @@ for each receptor family are in \code{data-raw/group_audit.tsv} and
 
 Filter the table to genes measured in the expression matrix before fitting.
 Group assignments are fixed for the database snapshot and remain available
-after filtering. \code{split(pairs, pairs$group)} omits the self-pairs.
+after filtering.
 }
 \source{
 FlyPhoneDB2 Version 2 All, commit
