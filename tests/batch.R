@@ -1,0 +1,83 @@
+library(scLRcomm)
+
+counts <- rbind(L1 = c(1L, 0L, 2L, 1L), R1 = c(0L, 2L, 1L, 0L),
+                R2 = c(3L, 0L, 1L, 2L), R3 = c(2L, 3L, 0L, 1L),
+                other = c(10L, 8L, 15L, 4L))
+colnames(counts) <- paste0("cell", seq_len(ncol(counts)))
+cells <- data.frame(cell_type = c("A", "B", "A", "B"), row.names = colnames(counts))
+# R1 and R2 legitimately switch roles between groups. The first group's
+# two rows are separated in the input, and the labels are out of order.
+pairs <- data.frame(ligand = c("L1", "R1", "L1", "R2"),
+                    receptor = c("R1", "R3", "R2", "R3"),
+                    group = c("zeta", "beta", "zeta", "alpha"))
+
+defaults <- formals(fit_communication_batch)
+stopifnot(all(names(formals(fit_communication)) %in% names(defaults)),
+          identical(eval(defaults$pairs), fly_lr_pairs),
+          identical(defaults$output, NULL),
+          eval(defaults$parallel_chains) == 1L, eval(defaults$threads_per_chain) == 1L)
+
+expect_error <- function(expr, label = NULL) {
+  result <- tryCatch(expr, error = identity)
+  stopifnot(inherits(result, "error"))
+  if (!is.null(label)) stopifnot(grepl(label, conditionMessage(result), fixed = TRUE))
+}
+for (n in list(0L, 1.5, NA_integer_)) {
+  expect_error(fit_communication_batch(pairs, counts, cells, cores = n), "cores")
+}
+expect_error(fit_communication_batch(pairs, counts, cells, cores = 2L,
+                                     parallel_chains = 2L, threads_per_chain = 2L), "cores")
+expect_error(fit_communication_batch(pairs, counts, cells, output = TRUE), "output")
+empty_label <- pairs
+empty_label$group[1L] <- " "
+expect_error(fit_communication_batch(empty_label, counts, cells), "group")
+duplicated_pair <- rbind(pairs, transform(pairs[1L, ], group = "duplicate"))
+expect_error(fit_communication_batch(duplicated_pair, counts, cells))
+missing_gene <- pairs
+missing_gene$receptor[2L] <- "absent"
+previous <- tempfile(fileext = ".rds")
+saveRDS("previous result", previous)
+expect_error(fit_communication_batch(missing_gene, counts, cells, output = previous), "absent")
+stopifnot(identical(readRDS(previous), "previous result"))
+unlink(previous)
+self <- data.frame(ligand = "L1", receptor = "L1", group = "self_group")
+expect_error(fit_communication_batch(self, counts, cells), "self_group")
+
+if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
+  settings <- list(counts = counts, cell_info = cells, chains = 2L, iter_warmup = 5L,
+                   iter_sampling = 5L, seed = 714L, refresh = 0L, max_treedepth = 2L,
+                   posterior_draws = 3L)
+  serial <- do.call(fit_communication_batch, c(list(pairs = pairs, cores = 1L), settings))
+  path <- tempfile(fileext = ".rds")
+  parallel_fit <- do.call(fit_communication_batch,
+                          c(list(pairs = pairs, cores = 2L, output = path), settings))
+  stopifnot(identical(names(serial), unique(pairs$group)),
+            identical(names(serial), names(parallel_fit)),
+            identical(readRDS(path), parallel_fit))
+  unlink(path)
+
+  used_seeds <- vapply(serial, function(x) x$config$seed, integer(1))
+  stopifnot(used_seeds[1L] == settings$seed, !anyDuplicated(used_seeds))
+  depth <- colSums(counts)
+  for (group in names(serial)) {
+    fit <- serial[[group]]
+    group_pairs <- pairs[pairs$group == group, c("ligand", "receptor")]
+    stopifnot(inherits(fit, "scLRcomm"), identical(fit$prep$pairs$ligand, group_pairs$ligand),
+              identical(fit$prep$pairs$receptor, group_pairs$receptor),
+              all(fit$prep$size_factor == depth / median(depth)),
+              fit$config$parallel_chains == 1L, fit$config$threads_per_chain == 1L,
+              nrow(fit$draws) == 10L, length(fit$communication$draw_ids) == 3L,
+              identical(fit$draws, parallel_fit[[group]]$draws),
+              identical(fit$communication, parallel_fit[[group]]$communication))
+  }
+
+  # Ungrouped inputs use the same fit, seed and library sizes as the first group.
+  ungrouped <- pairs[pairs$group == "zeta", c("ligand", "receptor")]
+  single <- do.call(fit_communication_batch, c(list(pairs = ungrouped, cores = 2L), settings))
+  direct <- do.call(fit_communication, c(list(pairs = ungrouped, parallel_chains = 1L), settings))
+  stopifnot(identical(names(single), "group_1"),
+            identical(single[[1L]]$draws, serial$zeta$draws),
+            identical(single[[1L]]$communication, serial$zeta$communication),
+            identical(single[[1L]]$draws, direct$draws),
+            identical(single[[1L]]$communication, direct$communication))
+}

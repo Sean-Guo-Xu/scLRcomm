@@ -1,8 +1,5 @@
-# Construct the package's S3 object. The fitting stage can add draws and
-# summaries to the same object while retaining the original model inputs.
-prepare_data <- function(pairs, counts, cell_info) {
-  pairs <- read_lr_pairs(pairs)
-  genes <- unique(c(pairs$ligand, pairs$receptor))
+# Calculate whole-RNA depths before selecting any fitting genes.
+prepare_count_input <- function(counts, cell_info, genes) {
   if (!(is.matrix(counts) || inherits(counts, "Matrix")) || any(dim(counts) == 0L)) {
     stop("counts must be a nonempty gene-by-cell matrix.", call. = FALSE)
   }
@@ -21,10 +18,8 @@ prepare_data <- function(pairs, counts, cell_info) {
          ". Missing from counts: ", toString(setdiff(rownames(cell_info), cell_ids)), call. = FALSE)
   }
   info <- cell_info[cell_ids, , drop = FALSE]
-  type <- label_column(info, "cell_type", "cell_info")
-  batch <- if ("batch" %in% names(info)) label_column(info, "batch", "cell_info") else rep("1", length(type))
-  types <- sort(unique(type), method = "radix")
-  batches <- sort(unique(batch), method = "radix")
+  info$cell_type <- label_column(info, "cell_type", "cell_info")
+  info$batch <- if ("batch" %in% names(info)) label_column(info, "batch", "cell_info") else "1"
 
   # Keep sparse matrices sparse. Canonical column storage also combines
   # duplicate coordinates in a triplet matrix before interpreting its counts.
@@ -54,7 +49,24 @@ prepare_data <- function(pairs, counts, cell_info) {
       stop("Each cell must have a positive, finite whole-RNA library size.", call. = FALSE)
     }
   }
-  y <- t(as.matrix(counts[genes, , drop = FALSE]))
+  info$library_size <- depth
+  list(counts = counts[genes, , drop = FALSE], cell_info = info)
+}
+
+# Construct the package's S3 object. The fitting stage can add draws and
+# summaries to the same object while retaining the original model inputs.
+prepare_data <- function(pairs, counts, cell_info) {
+  pairs <- read_lr_pairs(pairs)
+  genes <- unique(c(pairs$ligand, pairs$receptor))
+  input <- prepare_count_input(counts, cell_info, genes)
+  info <- input$cell_info
+  cell_ids <- colnames(input$counts)
+  type <- info$cell_type
+  batch <- info$batch
+  types <- sort(unique(type), method = "radix")
+  batches <- sort(unique(batch), method = "radix")
+  depth <- info$library_size
+  y <- t(as.matrix(input$counts))
   if (any(y > .Machine$integer.max)) stop("A target gene count exceeds Stan's integer range.", call. = FALSE)
   storage.mode(y) <- "integer"
 

@@ -5,6 +5,16 @@ fit_communication <- function(pairs, counts, cell_info,
                               iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                               refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
                               posterior_draws = NULL) {
+  check_posterior_draws(posterior_draws, chains, iter_sampling)
+  object <- prepare_data(pairs, counts, cell_info)
+  object <- stan_fit(object, chains = chains, parallel_chains = parallel_chains,
+                     threads_per_chain = threads_per_chain, iter_warmup = iter_warmup,
+                     iter_sampling = iter_sampling, seed = seed, refresh = refresh,
+                     adapt_delta = adapt_delta, max_treedepth = max_treedepth)
+  posterior_communication(object, n_draws = posterior_draws, seed = seed)
+}
+
+check_posterior_draws <- function(posterior_draws, chains, iter_sampling) {
   if (!is.null(posterior_draws)) {
     valid_count <- function(x) {
       is.numeric(x) && is.null(dim(x)) && length(x) == 1L && is.finite(x) &&
@@ -18,10 +28,5 @@ fit_communication <- function(pairs, counts, cell_info,
       stop("posterior_draws exceeds the number of retained draws across all chains.", call. = FALSE)
     }
   }
-  object <- prepare_data(pairs, counts, cell_info)
-  object <- stan_fit(object, chains = chains, parallel_chains = parallel_chains,
-                     threads_per_chain = threads_per_chain, iter_warmup = iter_warmup,
-                     iter_sampling = iter_sampling, seed = seed, refresh = refresh,
-                     adapt_delta = adapt_delta, max_treedepth = max_treedepth)
-  posterior_communication(object, n_draws = posterior_draws, seed = seed)
+  invisible(NULL)
 }

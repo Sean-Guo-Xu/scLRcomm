@@ -26,14 +26,30 @@ make_stan_data <- function(prep) {
   c(data, rule, lapply(gene_priors, rep.int, times = prep$G), hierarchy_priors)
 }
 
-# Fit a prepared object and materialize the results before CmdStan's temporary
-# output files expire. Columns of object$draws use Stan names such as a[1,2].
-stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
-                     iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
-                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L) {
-  if (!inherits(object, "scLRcomm") || !is.list(object$prep)) {
-    stop("object must be a prepared scLRcomm object.", call. = FALSE)
+communication_stan_model <- function(stan_file = system.file("stan", "communication.stan",
+                                                              package = "scLRcomm", mustWork = TRUE)) {
+  if (!requireNamespace("cmdstanr", quietly = TRUE)) {
+    stop("Fitting requires the cmdstanr package and a configured CmdStan installation.", call. = FALSE)
   }
+  shared <- getOption("scLRcomm.batch_model")
+  if (!is.null(shared)) {
+    # A local batch worker uses the executable compiled by the coordinating R session.
+    path <- tryCatch(cmdstanr::cmdstan_path(), error = function(e) NULL)
+    if (!identical(path, shared$cmdstan_path)) cmdstanr::set_cmdstan_path(shared$cmdstan_path)
+    # The cache hit also records stan_threads for CmdStanR's sampling checks.
+    # CmdStanR 0.8's compile = FALSE path loses the lowercase option.
+    return(cmdstanr::cmdstan_model(shared$stan_file, exe_file = shared$exe_file,
+                                   cpp_options = list(stan_threads = TRUE), force_recompile = FALSE))
+  }
+  version <- as.character(cmdstanr::cmdstan_version(error_on_NA = TRUE))
+  source_file <- cmdstanr::write_stan_file(readLines(stan_file, warn = FALSE),
+                                           hash_salt = paste("scLRcomm-threaded", version))
+  cmdstanr::cmdstan_model(source_file, cpp_options = list(stan_threads = TRUE))
+}
+
+communication_sampling_controls <- function(chains, parallel_chains, threads_per_chain,
+                                            iter_warmup, iter_sampling, seed, refresh,
+                                            adapt_delta, max_treedepth) {
   sampling <- list(chains = chains, parallel_chains = parallel_chains,
                    threads_per_chain = threads_per_chain, iter_warmup = iter_warmup,
                    iter_sampling = iter_sampling, seed = seed, refresh = refresh,
@@ -57,15 +73,22 @@ stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_
   sampling$adapt_engaged <- sampling$iter_warmup > 0L
   sampling$init <- 0.5
   sampling$sig_figs <- 14L
+  sampling
+}
 
-  if (!requireNamespace("cmdstanr", quietly = TRUE)) {
-    stop("Fitting requires the cmdstanr package and a configured CmdStan installation.", call. = FALSE)
+# Fit a prepared object and materialize the results before CmdStan's temporary
+# output files expire. Columns of object$draws use Stan names such as a[1,2].
+stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
+                     iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
+                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L) {
+  if (!inherits(object, "scLRcomm") || !is.list(object$prep)) {
+    stop("object must be a prepared scLRcomm object.", call. = FALSE)
   }
+  sampling <- communication_sampling_controls(chains, parallel_chains, threads_per_chain,
+                                              iter_warmup, iter_sampling, seed, refresh,
+                                              adapt_delta, max_treedepth)
   stan_file <- system.file("stan", "communication.stan", package = "scLRcomm", mustWork = TRUE)
-  version <- as.character(cmdstanr::cmdstan_version(error_on_NA = TRUE))
-  source_file <- cmdstanr::write_stan_file(readLines(stan_file, warn = FALSE),
-                                           hash_salt = paste("scLRcomm-threaded", version))
-  model <- cmdstanr::cmdstan_model(source_file, cpp_options = list(stan_threads = TRUE))
+  model <- communication_stan_model(stan_file)
   data <- make_stan_data(object$prep)
   run <- do.call(model$sample, c(list(data = data, show_messages = TRUE, diagnostics = NULL), sampling))
   codes <- run$return_codes()
@@ -77,7 +100,8 @@ stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_
   object$diagnostic_summary <- result$diagnostics
   object$draws <- unclass(posterior::as_draws_matrix(result$draws))
   object$config <- c(sampling, list(q = data$Q, grainsize = data$grainsize, priors = gene_priors,
-                                    hierarchy = hierarchy_priors, cmdstan_version = version,
+                                    hierarchy = hierarchy_priors,
+                                    cmdstan_version = as.character(cmdstanr::cmdstan_version()),
                                     stan_md5 = unname(tools::md5sum(stan_file))))
   # On a refit any derived communication scores belonged to the previous draws.
   object$communication <- NULL

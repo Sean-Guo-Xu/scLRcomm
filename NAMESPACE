@@ -1,3 +1,4 @@
 S3method(print,scLRcomm)
 export(download_fly_lr)
 export(fit_communication)
+export(fit_communication_batch)
