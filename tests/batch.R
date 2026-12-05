@@ -49,12 +49,34 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
                    posterior_draws = 3L)
   serial <- do.call(fit_communication_batch, c(list(pairs = pairs, cores = 1L), settings))
   path <- tempfile(fileext = ".rds")
-  parallel_fit <- do.call(fit_communication_batch,
-                          c(list(pairs = pairs, cores = 2L, output = path), settings))
+  saved_groups <- list()
+  parallel_fit <- withCallingHandlers(
+    do.call(fit_communication_batch, c(list(pairs = pairs, cores = 2L, output = path), settings)),
+    message = function(m) {
+      if (startsWith(conditionMessage(m), "Saved group ")) {
+        snapshot <- readRDS(path)
+        stopifnot(identical(names(snapshot), intersect(names(serial), names(snapshot))))
+        saved_groups[[length(saved_groups) + 1L]] <<- names(snapshot)
+      }
+    })
+  stopifnot(identical(lengths(saved_groups), seq_along(serial)))
   stopifnot(identical(names(serial), unique(pairs$group)),
             identical(names(serial), names(parallel_fit)),
             identical(readRDS(path), parallel_fit))
   unlink(path)
+
+  # Interrupt immediately after the first successful write on each execution path.
+  for (cores in 1:2) {
+    expect_error(withCallingHandlers(
+      do.call(fit_communication_batch, c(list(pairs = pairs, cores = cores, output = path), settings)),
+      message = function(m) {
+        if (startsWith(conditionMessage(m), "Saved group ")) stop("test interruption")
+      }), "test interruption")
+    partial <- readRDS(path)
+    stopifnot(length(partial) == 1L, names(partial) %in% names(serial),
+              identical(partial[[1L]]$draws, serial[[names(partial)]]$draws))
+    unlink(path)
+  }
 
   used_seeds <- vapply(serial, function(x) x$config$seed, integer(1))
   stopifnot(used_seeds[1L] == settings$seed, !anyDuplicated(used_seeds))

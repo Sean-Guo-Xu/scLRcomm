@@ -45,22 +45,32 @@ fit_communication_batch <- function(pairs = scLRcomm::fly_lr_pairs, counts, cell
   fit_job <- batch_group_runner(input$cell_info, controls)
   workers <- min(length(jobs), floor(cores / cores_per_group))
   message(sprintf("Fitting %d groups with %d local worker(s).", length(jobs), workers))
+  fits <- stats::setNames(vector("list", length(groups)), group_names)
+  collect <- function(group, fit) {
+    fits[[group]] <<- fit
+    if (!is.null(output)) {
+      completed <- !vapply(fits, is.null, logical(1))
+      save_batch_results(fits[completed], output)
+      message("Saved group ", group, " (", sum(completed), "/", length(fits), ")")
+    } else {
+      message("Finished group ", group)
+    }
+  }
   if (workers == 1L) {
-    fits <- lapply(jobs, fit_job)
+    for (job in jobs) collect(job$group, fit_job(job))
   } else {
     # Start larger groups early, then hand one job to each newly available worker.
     schedule <- order(vapply(groups, nrow, integer(1)), decreasing = TRUE, method = "radix")
-    completed <- fit_groups_in_parallel(jobs[schedule], fit_job, workers)
-    fits <- completed[order(schedule)]
-  }
-  names(fits) <- group_names
-  if (!is.null(output)) {
-    pending <- tempfile(".scLRcomm-", tmpdir = dirname(output))
-    on.exit(unlink(pending), add = TRUE)
-    saveRDS(fits, pending)
-    if (!file.rename(pending, output)) stop("Cannot save batch RDS to ", output, call. = FALSE)
+    fit_groups_in_parallel(jobs[schedule], fit_job, workers, collect)
   }
   fits
+}
+
+save_batch_results <- function(fits, output) {
+  pending <- tempfile(".scLRcomm-", tmpdir = dirname(output))
+  on.exit(unlink(pending), add = TRUE)
+  saveRDS(fits, pending)
+  if (!file.rename(pending, output)) stop("Cannot save batch RDS to ", output, call. = FALSE)
 }
 
 batch_pair_groups <- function(pairs) {
@@ -87,15 +97,13 @@ batch_group_runner <- function(cell_info, controls) {
     args <- c(list(pairs = job$pairs, counts = job$counts, cell_info = cell_info), controls)
     args$seed <- job$seed
     message("Fitting group ", job$group)
-    fit <- tryCatch(do.call(fit_communication, args), error = function(e) {
+    tryCatch(do.call(fit_communication, args), error = function(e) {
       stop("Group ", job$group, ": ", conditionMessage(e), call. = FALSE)
     })
-    message("Finished group ", job$group)
-    fit
   }
 }
 
-fit_groups_in_parallel <- function(jobs, fit_job, workers) {
+fit_groups_in_parallel <- function(jobs, fit_job, workers, collect) {
   model <- communication_stan_model()
   shared <- list(stan_file = model$stan_file(), exe_file = model$exe_file(),
                  cmdstan_path = cmdstanr::cmdstan_path())
@@ -106,5 +114,29 @@ fit_groups_in_parallel <- function(jobs, fit_job, workers) {
   parallel::clusterEvalQ(cluster, { loadNamespace("scLRcomm"); NULL })
   parallel::clusterCall(cluster, options, scLRcomm.batch_model = shared)
   parallel::clusterExport(cluster, "fit_job", envir = environment())
-  parallel::clusterApplyLB(cluster, jobs, "fit_job")
+  dispatch_batch_groups(cluster, jobs, collect)
+}
+
+# Receive each PSOCK result on the coordinator while the other groups keep running.
+dispatch_batch_groups <- function(cluster, jobs, collect) {
+  submit <- function(node, index) {
+    task <- list(fun = "fit_job", args = list(jobs[[index]]), return = TRUE, tag = index)
+    parallel::sendData(cluster[[node]], list(type = "EXEC", data = task, tag = NULL))
+  }
+  active <- min(length(cluster), length(jobs))
+  for (i in seq_len(active)) submit(i, i)
+  errors <- character()
+  for (i in seq_along(jobs)) {
+    reply <- parallel::recvOneData(cluster)
+    next_job <- active + i
+    if (next_job <= length(jobs)) submit(reply$node, next_job)
+    result <- reply$value
+    if (result$success) {
+      collect(jobs[[result$tag]]$group, result$value)
+    } else {
+      errors <- c(errors, as.character(result$value))
+    }
+  }
+  if (length(errors)) stop(paste(errors, collapse = "\n"), call. = FALSE)
+  invisible(NULL)
 }

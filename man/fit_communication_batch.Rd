@@ -44,8 +44,9 @@ fit_communication_batch(pairs = scLRcomm::fly_lr_pairs, counts, cell_info,
   Each fit retains its full matrix of global draws.}
   \item{cores}{Total local CPU budget, including concurrent chains and
   threads within each group. The default is two cores.}
-  \item{output}{Optional path to an RDS file. When supplied, the complete
-  result is saved after all groups finish and is also returned. With
+  \item{output}{Optional path to an RDS file. After each group finishes the
+  coordinator replaces this file with the named list of all groups saved in
+  the current run. The final list is also returned. With
   \code{NULL}, the result is returned in memory.}
 }
 \details{
@@ -59,6 +60,11 @@ Input checks follow \code{\link{fit_communication}}. Missing genes in the
 requested pairs cause an error. To fit only measured pairs, select the rows
 explicitly before calling the function (see the example). Full results hold
 all groups' global draws and cell-level summaries in memory.
+
+After an interruption, \code{names(readRDS(output))} gives the groups already
+saved. To continue manually, exclude those groups from the original pair table,
+run the remainder with a different output path, and combine the two lists.
+Each update serializes the accumulated results, so writes grow with the run.
 }
 \value{
 A list named by group, in order of first appearance in \code{pairs}. Each
