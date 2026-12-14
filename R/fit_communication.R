@@ -4,13 +4,15 @@ fit_communication <- function(pairs, counts, cell_info,
                               chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
                               iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                               refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
-                              posterior_draws = NULL) {
+                              posterior_draws = NULL, kappa = 4) {
+  check_kappa(kappa)
   check_posterior_draws(posterior_draws, chains, iter_sampling)
   object <- prepare_data(pairs, counts, cell_info)
   object <- stan_fit(object, chains = chains, parallel_chains = parallel_chains,
                      threads_per_chain = threads_per_chain, iter_warmup = iter_warmup,
                      iter_sampling = iter_sampling, seed = seed, refresh = refresh,
-                     adapt_delta = adapt_delta, max_treedepth = max_treedepth)
+                     adapt_delta = adapt_delta, max_treedepth = max_treedepth,
+                     kappa = kappa)
   posterior_communication(object, n_draws = posterior_draws, seed = seed)
 }
 

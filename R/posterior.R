@@ -14,6 +14,38 @@ bind_posterior_rows <- function(rows) {
   out
 }
 
+# For saved 0.0.17 fits only. These fits used empirical type averages of Z.
+# Current fits read log_lambda from Stan and recover each state just once.
+type_activity_draws <- function(p, n_draws, cell_blocks, recover, cache_limit = 2e6) {
+  cache <- as.double(n_draws) * p$N * p$G <= cache_limit
+  # Large fits replay the same draws when projecting to partner types.
+  # This avoids keeping a full draws x cells x genes array in memory.
+  if (!cache) {
+    initial <- get(".Random.seed", envir = .GlobalEnv)
+    on.exit(assign(".Random.seed", initial, envir = .GlobalEnv))
+  }
+  saved <- if (cache) vector("list", p$G)
+  log_means <- vector("list", p$G)
+  log_n <- log(tabulate(p$type, nbins = p$K))
+  for (g in seq_len(p$G)) {
+    message(sprintf("Recovering %s (%d cells, %d posterior draws).", p$genes[g], p$N, n_draws))
+    sums <- matrix(-Inf, n_draws, p$K)
+    if (cache) saved[[g]] <- vector("list", length(cell_blocks))
+    for (b in seq_along(cell_blocks)) {
+      cells <- cell_blocks[[b]]
+      log_z <- recover(g, cells)
+      if (cache) saved[[g]][[b]] <- log_z
+      types <- p$type[cells]
+      for (i in unique(types)) {
+        part <- matrixStats::rowLogSumExps(log_z[, types == i, drop = FALSE], useNames = FALSE)
+        sums[, i] <- log_add(sums[, i], part)
+      }
+    }
+    log_means[[g]] <- sweep(sums, 2L, log_n, "-")
+  }
+  list(log_means = log_means, saved = saved)
+}
+
 posterior_communication <- function(object, n_draws = NULL, seed = 20261126L) {
   if (!inherits(object, "scLRcomm") || !is.matrix(object$draws) ||
       !is.numeric(object$draws) || nrow(object$draws) < 1L) {
@@ -46,19 +78,31 @@ posterior_communication <- function(object, n_draws = NULL, seed = 20261126L) {
   # Limits working draw-by-cell and draw-by-direction matrices for larger fits.
   block_size <- max(1L, floor(1e6 / n_draws))
   blocks <- function(n) split(seq_len(n), (seq_len(n) - 1L) %/% block_size)
-  effects <- lapply(seq_len(p$G), function(g) {
-    cols <- sprintf("a[%d,%d]", seq_len(p$K), g)
-    if (!all(cols %in% colnames(draws))) stop("Missing type effects for ", p$genes[g], call. = FALSE)
-    draws[, cols, drop = FALSE]
-  })
-  # Partner-type reference is the full mixture used by the fitted model.
+  cell_blocks <- blocks(p$N)
+  block <- type_mean_block(draws, object$config$model)
+  fitted_means <- !is.null(block)
+  log_means <- if (fitted_means) {
+    lapply(seq_len(p$G), function(g) gene_log_means(p, draws, g, block))
+  }
+  recover <- function(g, cells) {
+    posterior_cell_state(p, draws, g, cells, kappa = object$config$kappa,
+                         shared_phi = isTRUE(object$config$shared_phi),
+                         log_lambda = if (fitted_means) log_means[[g]] else NULL)
+  }
+  saved <- NULL
+  if (!fitted_means) {
+    by_type <- type_activity_draws(p, n_draws, cell_blocks, recover)
+    log_means <- by_type$log_means
+    saved <- by_type$saved
+  }
+  # Each partner type contributes its reference weight.
   log_reference <- lapply(seq_len(p$G), function(g) {
     w <- if (p$role[g] == "L") p$pi_L else p$pi_R
-    matrixStats::rowLogSumExps(sweep(effects[[g]], 2L, log(w), "+"), useNames = FALSE)
+    matrixStats::rowLogSumExps(sweep(log_means[[g]], 2L, log(w), "+"), useNames = FALSE)
   })
-  type_effects <- lapply(seq_len(p$G), function(g) {
+  type_summary <- lapply(seq_len(p$G), function(g) {
     posterior_rows(data.frame(gene = p$genes[g], role = p$role[g], cell_type = types),
-                   effects[[g]])
+                   log_means[[g]], log_scale = !identical(block, "a"))
   })
   coords <- p$cell_pairs
   # Fits saved with a subset of directions retain the same global draws.
@@ -67,23 +111,22 @@ posterior_communication <- function(object, n_draws = NULL, seed = 20261126L) {
     object$prep$cell_pairs <- coords
   }
   pair_labels <- p$pairs[c("ligand", "receptor")]
-  theta <- type_means <- states <- endpoints <- directed <- list()
+  theta <- type_means <- states <- activity <- endpoints <- directed <- list()
 
   for (pair in seq_len(p$P)) {
     lig <- p$pairs$ligand_idx[pair]
     rec <- p$pairs$receptor_idx[pair]
     for (rows in blocks(nrow(coords))) {
       ij <- coords[rows, , drop = FALSE]
-      log_theta <- effects[[lig]][, ij$sender_idx, drop = FALSE] +
-                   effects[[rec]][, ij$receiver_idx, drop = FALSE]
+      log_theta <- log_means[[lig]][, ij$sender_idx, drop = FALSE] +
+                   log_means[[rec]][, ij$receiver_idx, drop = FALSE]
       keys <- data.frame(ligand = pair_labels$ligand[pair], receptor = pair_labels$receptor[pair],
                          sender = ij$sender, receiver = ij$receiver)
       theta[[length(theta) + 1L]] <- posterior_rows(keys, log_theta, log_scale = TRUE)
     }
   }
 
-  # Recover each cell/gene once. All pairs that share this gene reuse precisely
-  # the same local draws, combined with the type effects from the matching row.
+  # All pairs sharing a gene use the same cell draws and matched partner means.
   for (g in seq_len(p$G)) {
     role <- p$role[g]
     sending <- role == "L"
@@ -95,15 +138,23 @@ posterior_communication <- function(object, n_draws = NULL, seed = 20261126L) {
     for (pair in pair_ids) {
       keys <- data.frame(ligand = pair_labels$ligand[pair], receptor = pair_labels$receptor[pair],
                          role = role, cell_type = types)
-      log_lambda <- sweep(effects[[g]], 1L, log_reference[[partners[pair]]], "+")
-      type_means[[length(type_means) + 1L]] <- posterior_rows(keys, log_lambda, log_scale = TRUE)
+      log_endpoint <- sweep(log_means[[g]], 1L, log_reference[[partners[pair]]], "+")
+      type_means[[length(type_means) + 1L]] <- posterior_rows(keys, log_endpoint, log_scale = TRUE)
     }
-    message(sprintf("Recovering %s (%d cells, %d posterior draws).", gene, p$N, n_draws))
-    for (cells in blocks(p$N)) {
+    if (fitted_means) message(sprintf("Recovering %s (%d cells, %d posterior draws).", gene, p$N, n_draws))
+    for (b in seq_along(cell_blocks)) {
+      cells <- cell_blocks[[b]]
       keys <- data.frame(cell_id = p$cells$cell_id[cells], cell_type = types[p$type[cells]])
-      log_u <- posterior_cell_state(p, draws, g, cells)
+      log_u <- if (is.null(saved)) recover(g, cells) else saved[[g]][[b]]
       states[[length(states) + 1L]] <- posterior_rows(data.frame(keys, gene = gene), log_u, TRUE)
-      log_signal <- log_u + effects[[g]][, p$type[cells], drop = FALSE]
+      log_signal <- log_u
+      if (fitted_means) {
+        # Recover Z = lambda * u at the matching global draw. The remaining
+        # multiplier for each direction is only the partner's type mean.
+        log_signal <- log_u + log_means[[g]][, p$type[cells], drop = FALSE]
+        activity[[length(activity) + 1L]] <- posterior_rows(data.frame(keys, gene = gene),
+                                                           log_signal, TRUE)
+      }
       for (pair in pair_ids) {
         h <- partners[pair]
         labels <- data.frame(keys, ligand = pair_labels$ligand[pair],
@@ -116,219 +167,30 @@ posterior_communication <- function(object, n_draws = NULL, seed = 20261126L) {
           edge <- labels[use, , drop = FALSE]
           edge$sender <- coords$sender[i]
           edge$receiver <- coords$receiver[i]
-          log_z <- sweep(log_signal[, use, drop = FALSE], 1L, effects[[h]][, other_type[i]], "+")
+          log_z <- sweep(log_signal[, use, drop = FALSE], 1L, log_means[[h]][, other_type[i]], "+")
           directed[[length(directed) + 1L]] <- posterior_rows(edge, log_z, TRUE)
         }
       }
     }
   }
+  states <- bind_posterior_rows(states)
   object$communication <- list(
-    draw_ids = draw_ids, seed = as.integer(seed), type_effects = bind_posterior_rows(type_effects),
+    draw_ids = draw_ids, seed = as.integer(seed),
     theta = bind_posterior_rows(theta),
-    type_means = bind_posterior_rows(type_means), cell_state = bind_posterior_rows(states),
+    type_means = bind_posterior_rows(type_means), cell_state = states,
+    gene_activity = if (fitted_means) bind_posterior_rows(activity) else states,
     cell_endpoints = bind_posterior_rows(endpoints),
     cell_directions = bind_posterior_rows(directed)
   )
+  if (identical(block, "log_lambda")) {
+    object$communication$lambda <- bind_posterior_rows(type_summary)
+    object$communication$type_activity <- object$communication$lambda
+    object$communication$theta_method <- "product_of_lambda"
+  } else if (identical(block, "a")) {
+    object$communication$type_effects <- bind_posterior_rows(type_summary)
+  } else {
+    object$communication$type_activity <- bind_posterior_rows(type_summary)
+    object$communication$theta_method <- "product_of_type_mean_Z"
+  }
   object
-}
-
-# Draw continuous u from Gamma(u | k, k) * NB2(y | mu(u), phi).
-# The same draw can then be reused across every pair involving this cell/gene.
-softplus <- function(x) pmax(x, 0) + log1p(exp(-abs(x)))
-
-log_add <- function(x, y) {
-  top <- pmax(x, y)
-  ans <- top + log1p(exp(-abs(x - y)))
-  same_inf <- is.infinite(top) & x == y
-  ans[same_inf] <- top[same_inf]
-  ans
-}
-
-# The combinatorial constant cancels when comparing two NB likelihoods.
-nb_kernel <- function(y, log_mu, log_phi) {
-  d <- log_mu - log_phi
-  y_term <- -y * softplus(-d)
-  y_term[is.nan(y_term) & y == 0] <- 0
-  y_term - exp(log_phi) * softplus(d)
-}
-
-log_gamma_draw <- function(n, k) {
-  # Boost small shapes before sampling to avoid rounding most draws to zero.
-  if (k < 1)
-    return(log(stats::rgamma(n, shape=k+1, rate=k+1)) + log1p(k) -
-             log(k) + log(stats::runif(n))/k)
-  log(stats::rgamma(n, shape=k, rate=k))
-}
-
-log_gamma_quantile <- function(log_p, lower, k) {
-  val <- log(stats::qgamma(log_p, shape=k, rate=k, lower.tail=lower, log.p=TRUE))
-  # When the positive quantile is below double precision, invert the
-  # leading lower-tail term F(u) = (ku)^k / Gamma(k+1) on the log scale.
-  tiny <- val == -Inf & is.finite(log_p)
-  if (any(tiny)) {
-    log_F <- if (lower) log_p[tiny] else log(-expm1(log_p[tiny]))
-    val[tiny] <- (log_F + lgamma(k+1))/k - log(k)
-  }
-  val
-}
-
-gamma_bins <- function(k) {
-  # Equal spacing in log tail probability near ordinary quantiles, with a
-  # few wide bins further out. The endpoint bins extend to 0 and infinity.
-  breaks <- sort(unique(c(-Inf, -1024, -512, -256, -128, -64,
-                          seq(-32, -2, by=2), -1, log(0.5))))
-  left <- breaks[-length(breaks)]
-  right <- breaks[-1L]
-  make <- function(lower) {
-    x1 <- log_gamma_quantile(left, lower, k)
-    x2 <- log_gamma_quantile(right, lower, k)
-    data.frame(lower=lower, left=left, right=right,
-               lo=pmin(x1,x2), hi=pmax(x1,x2))
-  }
-  rbind(make(TRUE),make(FALSE))
-}
-
-# Rare count observations may make prior rejection inefficient. Use a
-# piecewise envelope in Gamma quantile space. Each bin has known prior
-# mass; the NB likelihood is maximised at the closest feasible mean to y.
-# Refinement changes only the proposal, so accepted states still target
-# the continuous posterior (up to numerical precision in base R).
-sample_with_bins <- function(y, log_bg, log_signal, log_phi, k, bins) {
-  log_mean <- function(log_u) log_add(log_bg, log_signal + log_u)
-  log_mass <- function(a, b) b + log(-expm1(a-b))
-  bound <- function(lo, hi) {
-    best <- pmin(pmax(log(y), log_mean(lo)), log_mean(hi))
-    nb_kernel(y, best, log_phi)
-  }
-  bins$bound <- bound(bins$lo, bins$hi)
-  bins$log_weight <- log_mass(bins$left,bins$right) + bins$bound
-  for (attempt in seq_len(10000L)) {
-    peak <- max(bins$log_weight)
-    if (!is.finite(peak)) stop("No finite conditional envelope mass")
-    i <- sample.int(nrow(bins), 1L, prob=exp(bins$log_weight-peak))
-    b <- bins[i, ]
-    width <- log_mass(b$left, b$right)
-    log_p <- log_add(b$left, width + log(stats::runif(1)))
-    log_u <- log_gamma_quantile(log_p, b$lower, k)
-    if (log(stats::runif(1)) <= nb_kernel(y, log_mean(log_u), log_phi) - b$bound)
-      return(log_u)
-    mid <- log_add(b$left, width - log(2))
-    if (mid <= b$left || mid >= b$right) next
-    mid_u <- log_gamma_quantile(mid, b$lower, k)
-    children <- b[c(1,1), ]
-    children$left[2] <- mid
-    children$right[1] <- mid
-    if (b$lower) {
-      children$hi[1] <- mid_u
-      children$lo[2] <- mid_u
-    } else {
-      children$lo[1] <- mid_u
-      children$hi[2] <- mid_u
-    }
-    children$bound <- bound(children$lo, children$hi)
-    children$log_weight <- log_mass(children$left, children$right) + children$bound
-    bins[i, ] <- children[1, ]
-    bins <- rbind(bins, children[2, ])
-  }
-  stop("Conditional rejection sampler exhausted its proposal limit")
-}
-
-# Batched proposal for rare observations. It uses the same continuous
-# Gamma-quantile envelope as sample_with_bins(), sharing quantile evaluations.
-sample_log_states <- function(y, log_bg, log_signal, log_phi, rho) {
-  k <- exp(-2 * rho)
-  if (!is.finite(k) || k <= 0 || !is.finite(exp(log_phi)) || exp(log_phi) <= 0)
-    stop("Invalid Gamma shape or NB precision")
-  upper <- nb_kernel(y, pmax(log(y), log_bg), log_phi)
-  result <- rep(NA_real_, length(y))
-  pending <- seq_along(y)
-  for (attempt in seq_len(4L)) {
-    proposed <- log_gamma_draw(length(pending), k)
-    log_mu <- log_add(log_bg[pending], log_signal[pending] + proposed)
-    accept <- log(stats::runif(length(pending))) <= nb_kernel(y[pending], log_mu, log_phi) - upper[pending]
-    result[pending[accept]] <- proposed[accept]
-    pending <- pending[!accept]
-    if (!length(pending)) return(result)
-  }
-
-  bins <- gamma_bins(k)
-  nbins <- nrow(bins)
-  mass <- bins$right + log(-expm1(bins$left - bins$right))
-  counts <- y[pending]
-  bg <- log_bg[pending]
-  signal <- log_signal[pending]
-  bounds <- vapply(seq_len(nbins), function(j) {
-    mu_min <- log_add(bg, signal + bins$lo[j])
-    mu_max <- log_add(bg, signal + bins$hi[j])
-    nb_kernel(counts, pmin(pmax(log(counts), mu_min), mu_max), log_phi)
-  }, numeric(length(pending)))
-  dim(bounds) <- c(length(pending), nbins)
-  log_weights <- sweep(bounds, 2L, mass, "+")
-  # Subtract one row-wise maximum before building the cumulative envelope.
-  max_weight <- log_weights[,1L]
-  for (j in 2:nbins) max_weight <- pmax(max_weight, log_weights[,j])
-  cumulative <- exp(log_weights - max_weight)
-  for (j in 2:nbins) cumulative[,j] <- cumulative[,j-1L] + cumulative[,j]
-  remaining <- seq_along(pending)
-  for (attempt in seq_len(12L)) {
-    u <- stats::runif(length(remaining)) * cumulative[remaining,nbins]
-    j <- 1L + rowSums(cumulative[remaining,,drop=FALSE] < u)
-    log_p <- log_add(bins$left[j], mass[j] + log(stats::runif(length(j))))
-    proposed <- numeric(length(j))
-    for (lower in c(FALSE, TRUE)) {
-      use <- bins$lower[j] == lower
-      if (any(use)) proposed[use] <- log_gamma_quantile(log_p[use], lower, k)
-    }
-    log_mu <- log_add(bg[remaining], signal[remaining] + proposed)
-    accept <- log(stats::runif(length(j))) <=
-      nb_kernel(counts[remaining], log_mu, log_phi) - bounds[cbind(remaining, j)]
-    result[pending[remaining[accept]]] <- proposed[accept]
-    remaining <- remaining[!accept]
-    if (!length(remaining)) return(result)
-  }
-  for (i in remaining) {
-    result[pending[i]] <- sample_with_bins(counts[i], bg[i], signal[i], log_phi, k, bins)
-  }
-  result
-}
-
-# Each row corresponds to the same global draw as the corresponding row of
-# draws. Pass a cell subset to limit memory use and seed once in the caller.
-posterior_cell_state <- function(prep, draws, gene, cells = seq_len(prep$N)) {
-  if (is.character(gene)) gene <- match(gene, prep$genes)
-  if (!is.numeric(gene) || length(gene) != 1L || !is.finite(gene) ||
-      gene != floor(gene) || gene < 1L || gene > prep$G) {
-    stop("gene must identify one fitted gene.", call. = FALSE)
-  }
-  if (!is.numeric(cells) || !length(cells) || any(!is.finite(cells)) ||
-      any(cells != floor(cells) | cells < 1L | cells > prep$N) || anyDuplicated(cells)) {
-    stop("cells must contain unique fitted cell indices.", call. = FALSE)
-  }
-  if (!is.matrix(draws) || !is.numeric(draws) || !nrow(draws)) {
-    stop("Expected a nonempty numeric matrix of matched Stan draws.", call. = FALSE)
-  }
-  type_cols <- sprintf("a[%d,%d]", seq_len(prep$K), gene)
-  batch_cols <- sprintf("delta[%d,%d]", seq_len(prep$H), gene)
-  gene_cols <- sprintf("%s[%d]", c("log_B", "log_eta", "log_phi", "rho"), gene)
-  columns <- c(type_cols, batch_cols, gene_cols)
-  absent <- setdiff(columns, colnames(draws))
-  if (length(absent)) stop("Missing Stan draw columns: ", toString(absent), call. = FALSE)
-  if (any(!is.finite(draws[, columns, drop = FALSE]))) {
-    stop("Non-finite fitted parameter for gene ", prep$genes[gene], ".", call. = FALSE)
-  }
-  a <- draws[, type_cols, drop = FALSE]
-  delta <- draws[, batch_cols, drop = FALSE]
-  y <- prep$y[cells, gene]
-  log_depth <- log(prep$size_factor[cells])
-  type <- prep$type[cells]
-  batch <- prep$batch[cells]
-  log_u <- matrix(NA_real_, nrow(draws), length(cells),
-                  dimnames = list(rownames(draws), prep$cells$cell_id[cells]))
-  for (s in seq_len(nrow(draws))) {
-    offset <- log_depth + delta[s, batch]
-    log_u[s, ] <- sample_log_states(y, offset + draws[s, gene_cols[1L]],
-                                    offset + draws[s, gene_cols[2L]] + a[s, type],
-                                    draws[s, gene_cols[3L]], draws[s, gene_cols[4L]])
-  }
-  log_u
 }

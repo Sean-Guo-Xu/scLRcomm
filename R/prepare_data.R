@@ -1,5 +1,5 @@
-# Calculate whole-RNA depths before selecting any fitting genes.
-prepare_count_input <- function(counts, cell_info, genes) {
+# Align the supplied whole-RNA depths to the count columns by cell ID.
+prepare_count_input <- function(counts, cell_info) {
   if (!(is.matrix(counts) || inherits(counts, "Matrix")) || any(dim(counts) == 0L)) {
     stop("counts must be a nonempty gene-by-cell matrix.", call. = FALSE)
   }
@@ -7,8 +7,6 @@ prepare_count_input <- function(counts, cell_info, genes) {
   cell_ids <- colnames(counts)
   check_ids(gene_ids, "counts row names (genes)")
   check_ids(cell_ids, "counts column names (cells)")
-  absent <- setdiff(genes, gene_ids)
-  if (length(absent)) stop("Pair genes missing from counts: ", toString(absent), call. = FALSE)
 
   check_columns(cell_info, "cell_type", "cell_info")
   cell_info <- as.data.frame(cell_info)
@@ -20,45 +18,85 @@ prepare_count_input <- function(counts, cell_info, genes) {
   info <- cell_info[cell_ids, , drop = FALSE]
   info$cell_type <- label_column(info, "cell_type", "cell_info")
   info$batch <- if ("batch" %in% names(info)) label_column(info, "batch", "cell_info") else "1"
+  fields <- intersect(c("library_size", "libsize"), names(info))
+  if (!length(fields)) {
+    stop("Supply whole-RNA UMI totals before gene filtering in cell_info$library_size or cell_info$libsize.",
+         call. = FALSE)
+  }
+  for (field in fields) {
+    depth <- info[[field]]
+    if (!is.numeric(depth) || !is.null(dim(depth)) || any(!is.finite(depth)) ||
+        any(depth <= 0 | depth != floor(depth))) {
+      stop("cell_info$", field, " must contain positive, finite, whole UMI totals.", call. = FALSE)
+    }
+  }
+  if (length(fields) == 2L && any(info$library_size != info$libsize)) {
+    stop("cell_info$library_size and cell_info$libsize disagree.", call. = FALSE)
+  }
+  info$library_size <- info[[fields[1L]]]
+  info$libsize <- NULL
 
   # Keep sparse matrices sparse. Canonical column storage also combines
   # duplicate coordinates in a triplet matrix before interpreting its counts.
   if (inherits(counts, "sparseMatrix")) {
     counts <- methods::as(counts, "CsparseMatrix")
     if ("x" %in% methods::slotNames(counts)) check_umi_values(counts@x)
-    observed_depth <- as.numeric(Matrix::colSums(counts))
+    panel_totals <- as.numeric(Matrix::colSums(counts))
   } else {
     counts <- as.matrix(counts)
     check_umi_values(counts)
-    observed_depth <- as.numeric(colSums(counts))
+    panel_totals <- as.numeric(colSums(counts))
   }
-  if ("library_size" %in% names(info)) {
-    depth <- info[["library_size"]]
-    if (!is.numeric(depth) || !is.null(dim(depth)) || any(!is.finite(depth)) ||
-        any(depth <= 0 | depth != floor(depth) | depth < observed_depth)) {
-      stop("cell_info$library_size must contain positive whole-RNA UMI totals at least as large as each count column sum.",
-           call. = FALSE)
-    }
-  } else {
-    if (length(gene_ids) == length(genes)) {
-      stop("counts contains only the pair genes. Supply whole-RNA UMI totals in cell_info$library_size.",
-           call. = FALSE)
-    }
-    depth <- observed_depth
-    if (any(!is.finite(depth) | depth <= 0)) {
-      stop("Each cell must have a positive, finite whole-RNA library size.", call. = FALSE)
+  # Column sums are a consistency check only, even for an unfiltered matrix.
+  if (any(info$library_size < panel_totals)) {
+    stop("Supplied library_size must be at least as large as each count column sum.", call. = FALSE)
+  }
+  list(counts = counts, cell_info = info)
+}
+
+# Expression filtering belongs to the caller. Match only by gene name.
+match_pair_groups <- function(groups, genes) {
+  kept <- lapply(groups, function(pairs) {
+    ok <- pairs$ligand %in% genes & pairs$receptor %in% genes
+    pairs[ok, , drop = FALSE]
+  })
+  sizes <- vapply(kept, nrow, integer(1))
+  kept <- kept[sizes > 0L]
+  if (!length(kept)) {
+    stop("No complete ligand-receptor pairs match the row names of counts.", call. = FALSE)
+  }
+  for (i in seq_along(kept)) {
+    dual_role <- intersect(kept[[i]]$ligand, kept[[i]]$receptor)
+    if (length(dual_role)) {
+      prefix <- if (is.null(names(kept))) "" else paste0("Group ", names(kept)[i], ": ")
+      stop(prefix, "Genes used as both ligand and receptor: ", toString(dual_role), call. = FALSE)
     }
   }
-  info$library_size <- depth
-  list(counts = counts[genes, , drop = FALSE], cell_info = info)
+  total <- sum(vapply(groups, nrow, integer(1)))
+  if (sum(sizes) < total) {
+    message(sprintf("Matched %d/%d pairs in %d/%d groups by gene name.",
+                    sum(sizes), total, length(kept), length(groups)))
+  }
+  kept
+}
+
+# Orthonormal Helmert contrasts make sum_t log(lambda[t,g]) = 0 for each
+# gene. Each observed type has equal weight, irrespective of its cell count.
+type_contrasts <- function(types) {
+  k <- length(types)
+  if (k == 1L) return(matrix(numeric(), 1L, 0L, dimnames = list(types, NULL)))
+  basis <- stats::contr.helmert(k)
+  rownames(basis) <- types
+  sweep(basis, 2L, sqrt(colSums(basis^2)), "/")
 }
 
 # Construct the package's S3 object. The fitting stage can add draws and
 # summaries to the same object while retaining the original model inputs.
 prepare_data <- function(pairs, counts, cell_info) {
   pairs <- read_lr_pairs(pairs)
+  input <- prepare_count_input(counts, cell_info)
+  pairs <- match_pair_groups(list(pairs), rownames(input$counts))[[1L]]
   genes <- unique(c(pairs$ligand, pairs$receptor))
-  input <- prepare_count_input(counts, cell_info, genes)
   info <- input$cell_info
   cell_ids <- colnames(input$counts)
   type <- info$cell_type
@@ -66,7 +104,7 @@ prepare_data <- function(pairs, counts, cell_info) {
   types <- sort(unique(type), method = "radix")
   batches <- sort(unique(batch), method = "radix")
   depth <- info$library_size
-  y <- t(as.matrix(input$counts))
+  y <- t(as.matrix(input$counts[genes, , drop = FALSE]))
   if (any(y > .Machine$integer.max)) stop("A target gene count exceeds Stan's integer range.", call. = FALSE)
   storage.mode(y) <- "integer"
 
@@ -74,8 +112,6 @@ prepare_data <- function(pairs, counts, cell_info) {
   pairs$receptor_idx <- match(pairs$receptor, genes)
   component <- pair_components(pairs, length(genes))
   pi <- stats::setNames(rep(1 / length(types), length(types)), types)
-  basis <- type_contrasts(pi)
-  rownames(basis) <- types
   reference_depth <- stats::median(depth)
   cells <- data.frame(cell_id = cell_ids, type = type, batch = batch, nCount_RNA = as.numeric(depth))
   extra <- setdiff(names(info), c("cell_type", "library_size", names(cells)))
@@ -85,7 +121,7 @@ prepare_data <- function(pairs, counts, cell_info) {
                type = match(type, types), batch = match(batch, batches),
                type_levels = types, batch_levels = batches, genes = genes, pairs = pairs,
                component = component, role = ifelse(genes %in% pairs$ligand, "L", "R"),
-               pi_L = pi, pi_R = pi, T_L = basis, T_R = basis, cells = cells,
+               type_basis = type_contrasts(types), pi_L = pi, pi_R = pi, cells = cells,
                N = nrow(y), G = ncol(y), K = length(types), H = length(batches),
                C = max(component), P = nrow(pairs), reference_depth = reference_depth,
                cell_pairs = all_cell_type_pairs(types))
@@ -99,6 +135,9 @@ print.scLRcomm <- function(x, ...) {
       sprintf("Ligand-receptor pairs = %d, unique genes = %d, connected components = %d\n", p$P, p$G, p$C),
       sprintf("Directed cell-type combinations = %d\n", nrow(p$cell_pairs)), sep = "")
   if (!is.null(x$draws)) {
+    if (!is.null(x$config$n_parameters)) {
+      cat(sprintf("Free parameters = %d, fixed kappa = %g\n", x$config$n_parameters, x$config$kappa))
+    }
     cat(sprintf("Posterior draws = %d, chains = %d\n", nrow(x$draws), x$config$chains))
   }
   invisible(x)
@@ -132,8 +171,6 @@ read_lr_pairs <- function(pairs) {
   pairs <- data.frame(ligand = label_column(pairs, "ligand", "pairs"),
                       receptor = label_column(pairs, "receptor", "pairs"))
   if (!nrow(pairs) || anyDuplicated(pairs)) stop("Supply at least one pair and remove duplicate ligand-receptor rows.", call. = FALSE)
-  dual_role <- intersect(pairs$ligand, pairs$receptor)
-  if (length(dual_role)) stop("Genes used as both ligand and receptor: ", toString(dual_role), call. = FALSE)
   pairs
 }
 
@@ -168,11 +205,4 @@ pair_components <- function(pairs, n_gene) {
     labels[labels == rhs] <- lhs
   }
   match(labels, unique(labels))
-}
-
-type_contrasts <- function(weights) {
-  k <- length(weights)
-  if (k < 2L) return(matrix(numeric(), nrow = k, ncol = 0L))
-  basis <- qr.Q(qr(stats::contr.helmert(k)))
-  sweep(basis, 2L, as.numeric(crossprod(weights, basis)), "-")
 }

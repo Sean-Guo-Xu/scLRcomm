@@ -11,20 +11,21 @@ fit_communication(pairs, counts, cell_info,
                   chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
                   iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                   refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
-                  posterior_draws = NULL)
+                  posterior_draws = NULL, kappa = 4)
 }
 \arguments{
   \item{pairs}{Data frame with one row per distinct molecular pair and
   columns \code{ligand} and \code{receptor}. Each gene can be reused across
   pairs in the same molecular role.}
   \item{counts}{Dense or sparse gene-by-cell matrix of nonnegative, whole
-  UMI counts. Gene names and cell IDs must be unique. All genes in
-  \code{pairs} must appear in the matrix.}
+  UMI counts. Gene names and cell IDs must be unique. Apply any desired
+  gene filtering before calling this function.}
   \item{cell_info}{Data frame with cell IDs as row names and a
   \code{cell_type} column. Optional \code{batch} labels default to one batch.
-  For a gene-filtered matrix supply whole-RNA UMI totals in
-  \code{library_size}. These totals are required when the matrix contains
-  only pair genes. For a full RNA matrix, column sums provide the default.}
+  Supply each cell's whole-RNA UMI total before gene filtering in
+  \code{libsize} or \code{library_size}. This is required for every matrix.
+  If both columns are present they must agree. Each value must be a positive
+  integer at least as large as the corresponding column sum of \code{counts}.}
   \item{chains}{Number of MCMC chains.}
   \item{parallel_chains}{Maximum number of chains to run concurrently.}
   \item{threads_per_chain}{Threads available to each chain during likelihood
@@ -40,8 +41,18 @@ fit_communication(pairs, counts, cell_info,
   \item{posterior_draws}{Number of retained global draws to use in the
   communication summaries. The default \code{NULL} uses all retained draws.
   The fit always keeps the complete matrix of global draws.}
+  \item{kappa}{Fixed positive Gamma shape for every gene and cell type.
+  The default of 4 gives a within-type prior coefficient of variation of 0.5.
+  A larger value shrinks cell activities more tightly toward their type mean.
+  The NB2 precision is estimated separately for each gene.}
 }
 \details{
+Pairs are matched to the row names of \code{counts}. A missing ligand or
+receptor skips that pair. All matched pairs are retained, even if a gene
+has only zero counts. If none match, fitting stops before Stan starts.
+Each size factor is the supplied library size divided by the median across
+the input cells.
+
 The model counts each unique gene once, including a ligand or receptor
 shared by multiple pairs. Stan integrates the local activity over its
 Gamma distribution. After sampling, the algorithm recovers each cell's
@@ -49,11 +60,40 @@ gene activity conditional on its observed count and the corresponding global
 draw. All pairs sharing that gene use the same recovered state for that
 cell and draw.
 
-With \eqn{K} observed cell types, the model estimates \eqn{K^2} directed
-communication potentials per molecular pair, including one within each
-type. A single cell has an outgoing score to each receiver type and an
-incoming score from each sender type. These scores quantify communication
-potential from expression.
+For gene \eqn{g} in a cell of type \eqn{t} and batch \eqn{h}, the Gamma
+prior uses the shape-rate convention. Its mean is \eqn{\lambda_{t,g}}.
+\deqn{Z_{cg} \mid \lambda_{t,g} \sim
+  \mathrm{Gamma}(\kappa, \kappa/\lambda_{t,g}).}
+\deqn{\log \mu_{cg} = \log \ell_c + \delta_{hg} + \alpha_g + \log Z_{cg}.}
+The observation has an NB2 distribution with mean \eqn{\mu_{cg}} and
+gene-specific precision \eqn{\phi_g}. The first batch effect is zero.
+For integration Stan uses the change of variable
+\eqn{u_{cg}=Z_{cg}/\lambda_{t,g}}, whose conditional prior has unit mean.
+
+With \eqn{K} observed cell types the log means are
+\eqn{\log \lambda_{t,g}=\tau_g(T\xi_g)_t}. The fixed matrix \eqn{T} has
+\eqn{K-1} orthonormal columns orthogonal to the constant vector, so each
+gene's geometric mean across types is one. A group-specific scale controls
+the prior scales of all genes in that group. With one type its mean is
+fixed at one and there are no type contrasts.
+
+With \eqn{G} distinct genes and \eqn{H} observed batches, Stan samples
+\eqn{1+G(K+H+1)} free parameters. The draws also include transformed
+quantities and the log posterior density.
+Use \code{fit$config$n_parameters} for the number of free parameters
+and \code{fit$config$parameter_counts} for the counts by Stan block.
+
+If both shape and conditional NB2 precision were free, exchanging them would
+leave the marginal count distribution unchanged. Fixing the shape specifies
+how much variation the model attributes to the latent activity. The conditional
+prior coefficient of variation is \eqn{1/\sqrt{\kappa}}. Check sensitivity
+to this assumption before interpreting individual cell scores.
+
+Each molecular pair \eqn{p=(m,n)} gives \eqn{K^2} directed communication
+potentials. Each draw uses the fitted ligand mean in sender type \eqn{i}
+and the fitted receptor mean in receiver type \eqn{j} to compute
+\eqn{\Theta_{ij,p}=\lambda_{i,m}\lambda_{j,n}}. These relative potentials
+do not measure absolute molecular flux.
 }
 \value{
 An object of class \code{\link{scLRcomm-class}} with the prepared data in
@@ -61,15 +101,19 @@ An object of class \code{\link{scLRcomm-class}} with the prepared data in
 \code{parameter_summary} and \code{diagnostic_summary}, and the fitting
 settings in \code{config}. The \code{communication} element contains:
 \describe{
-  \item{\code{type_effects}}{Gene-specific log-scale sender or receiver
-  effects by cell type.}
+  \item{\code{lambda}, \code{type_activity}}{Fitted Gamma means for each gene
+  and type on the natural scale. Both fields contain the same summary.
+  Version 0.0.17 reported sample averages in \code{type_activity}.}
+  \item{\code{theta_method}}{The score definition, \code{product_of_lambda}.}
   \item{\code{theta}}{Cell-type communication potential for each molecular
   pair and each ordered combination of observed sender and receiver types.}
   \item{\code{type_means}}{Reference-weighted mean communication potential
   for a sender or receiver type and molecular pair, averaging over all
   opposite types.}
-  \item{\code{cell_state}}{Relative gene activity \eqn{u} for each cell and
-  unique gene.}
+  \item{\code{cell_state}}{Relative activity \eqn{u} for each cell
+  and unique gene.}
+  \item{\code{gene_activity}}{Cell activity \eqn{Z_{cg}=\lambda_{t,g}u_{cg}},
+  calculated in each draw before summarisation.}
   \item{\code{cell_endpoints}}{Single-cell sender and receiver potentials
   for each molecular pair, averaged over opposite cell types with the
   reference weights.}
@@ -90,11 +134,13 @@ counts <- matrix(c(2L, 0L, 8L, 0L, 3L, 7L, 1L, 1L, 8L, 0L, 2L, 8L),
                  nrow = 3L, dimnames = list(c("L1", "R1", "other"),
                                             paste0("cell", 1:4)))
 cell_info <- data.frame(cell_type = c("A", "B", "A", "B"),
+                        libsize = c(100L, 200L, 250L, 175L),
                         row.names = colnames(counts))
 \dontrun{
 fit <- fit_communication(pairs, counts, cell_info,
                          chains = 4L, parallel_chains = 4L, threads_per_chain = 8L)
 fit$diagnostic_summary
+head(fit$communication$lambda)
 head(fit$communication$theta)
 head(fit$communication$cell_endpoints)
 }

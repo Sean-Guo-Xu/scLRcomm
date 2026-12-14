@@ -1,8 +1,13 @@
-fit_communication_batch <- function(pairs = scLRcomm::fly_lr_pairs, counts, cell_info,
+fit_communication_batch <- function(pairs, counts, cell_info,
                                     chains = 4L, parallel_chains = 1L, threads_per_chain = 1L,
                                     iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
-                                    posterior_draws = NULL, cores = 2L, output = NULL) {
+                                    posterior_draws = NULL, cores = 2L, output = NULL,
+                                    kappa = 4) {
+  if (missing(pairs)) {
+    stop("Supply pairs with ligand, receptor and optional group columns.", call. = FALSE)
+  }
+  check_kappa(kappa)
   if (!is.numeric(cores) || length(cores) != 1L || !is.finite(cores) ||
       cores < 1 || cores > .Machine$integer.max || cores != floor(cores)) {
     stop("cores must be a positive whole number.", call. = FALSE)
@@ -29,19 +34,23 @@ fit_communication_batch <- function(pairs = scLRcomm::fly_lr_pairs, counts, cell
   }
 
   groups <- batch_pair_groups(pairs)
+  original_names <- names(groups)
+  input <- prepare_count_input(counts, cell_info)
+  groups <- match_pair_groups(groups, rownames(input$counts))
   group_names <- names(groups)
-  genes <- unique(unlist(lapply(groups, function(x) c(x$ligand, x$receptor)), use.names = FALSE))
-  input <- prepare_count_input(counts, cell_info, genes)
-  # Compute whole-RNA depth once. Each dispatched job carries only its own genes.
+  # Filtering out an earlier group must not change a later group's seed.
+  original_index <- match(group_names, original_names)
+  # Each job uses its own genes and the same user-supplied whole-RNA depths.
   jobs <- lapply(seq_along(groups), function(i) {
     p <- groups[[i]]
     genes <- unique(c(p$ligand, p$receptor))
-    group_seed <- (as.double(controls$seed) + (i - 1)) %% (.Machine$integer.max + 1.0)
+    group_seed <- (as.double(controls$seed) + (original_index[i] - 1)) %% (.Machine$integer.max + 1.0)
     list(group = group_names[i], pairs = p, counts = input$counts[genes, , drop = FALSE],
          seed = as.integer(group_seed))
   })
   controls[c("init", "adapt_engaged", "sig_figs")] <- NULL
   controls$posterior_draws <- posterior_draws
+  controls$kappa <- kappa
   fit_job <- batch_group_runner(input$cell_info, controls)
   workers <- min(length(jobs), floor(cores / cores_per_group))
   message(sprintf("Fitting %d groups with %d local worker(s).", length(jobs), workers))
@@ -74,19 +83,9 @@ save_batch_results <- function(fits, output) {
 }
 
 batch_pair_groups <- function(pairs) {
-  check_columns(pairs, c("ligand", "receptor"), "pairs")
-  if (!nrow(pairs)) stop("Supply at least one ligand-receptor pair.", call. = FALSE)
+  lr <- read_lr_pairs(pairs)
   label <- if ("group" %in% names(pairs)) label_column(pairs, "group", "pairs") else rep("group_1", nrow(pairs))
-  pairs <- data.frame(ligand = label_column(pairs, "ligand", "pairs"),
-                      receptor = label_column(pairs, "receptor", "pairs"))
-  if (anyDuplicated(pairs)) stop("Remove duplicate ligand-receptor rows from pairs.", call. = FALSE)
-  groups <- split(pairs, factor(label, levels = unique(label)))
-  for (id in names(groups)) {
-    groups[[id]] <- tryCatch(read_lr_pairs(groups[[id]]), error = function(e) {
-      stop("Group ", id, ": ", conditionMessage(e), call. = FALSE)
-    })
-  }
-  groups
+  split(lr, factor(label, levels = unique(label)))
 }
 
 # Export only these shared arguments to each worker, once per batch.

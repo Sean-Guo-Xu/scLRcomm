@@ -9,16 +9,15 @@ info <- data.frame(cell_type = c("A", "A", "B"), batch = c("x", "y", "x"),
 obj <- scLRcomm:::prepare_data(pairs, counts, info)
 p <- obj$prep
 
-# Constant type effects make ratios of local scores known analytically for
+# Compatibility with version 0.0.16 and earlier. Constant type effects
+# make ratios of local scores known analytically for
 # every draw. Shared ligand and shared receptor paths must use the same u.
 amplitude <- rbind(A = c(2, 3, 5, 7), B = 1 / c(2, 3, 5, 7))
 colnames(amplitude) <- p$genes
 make_draws <- function(p, amplitude, n = 8L) {
   draw <- numeric()
   for (g in seq_len(p$G)) {
-    draw[sprintf("rho[%d]", g)] <- -0.25
-    draw[sprintf("log_B[%d]", g)] <- log(0.2)
-    draw[sprintf("log_eta[%d]", g)] <- log(0.6)
+    draw[sprintf("alpha[%d]", g)] <- log(0.6)
     draw[sprintf("log_phi[%d]", g)] <- log(3)
     draw[sprintf("delta[%d,%d]", seq_len(p$H), g)] <- seq_len(p$H) / 10 - 0.1
     draw[sprintf("a[%d,%d]", seq_len(p$K), g)] <- log(amplitude[p$type_levels, p$genes[g]])
@@ -26,7 +25,7 @@ make_draws <- function(p, amplitude, n = 8L) {
   matrix(rep(draw, each = n), nrow = n, dimnames = list(NULL, names(draw)))
 }
 obj$draws <- make_draws(p, amplitude)
-obj$config <- list(chains = 2L, iter_sampling = 4L)
+obj$config <- list(chains = 2L, iter_sampling = 4L, kappa = exp(0.5))
 set.seed(122)
 before <- .Random.seed
 out <- recover(obj, seed = 627L)$communication
@@ -63,6 +62,20 @@ same_numeric <- function(actual, expected) {
 }
 effects <- out$type_effects
 stopifnot(same_numeric(effects$mean, log(lookup(effects$cell_type, effects$gene))))
+z <- out$gene_activity
+stopifnot(identical(z[c("cell_id", "gene")], out$cell_state[c("cell_id", "gene")]))
+for (stat in summary_cols) {
+  stopifnot(same_numeric(z[[stat]], lookup(z$cell_type, z$gene) * out$cell_state[[stat]]))
+}
+# An older fit with estimated shapes and a common precision must still recover.
+pooled <- obj
+pooled$config$kappa <- NULL
+rho <- matrix(-0.25, nrow(obj$draws), p$G, dimnames = list(NULL, sprintf("rho[%d]", seq_len(p$G))))
+pooled$draws <- cbind(pooled$draws, rho)
+pooled$config$shared_phi <- TRUE
+pooled$draws <- pooled$draws[, !grepl("^log_phi", colnames(pooled$draws)) |
+                              colnames(pooled$draws) == "log_phi[1]", drop = FALSE]
+stopifnot(identical(recover(pooled, seed = 627L)$communication, out))
 theta <- out$theta
 for (j in seq_len(nrow(pairs))) {
   edge <- theta[theta$ligand == pairs$ligand[j] & theta$receptor == pairs$receptor[j], ]
@@ -102,6 +115,29 @@ legacy$prep$cell_pairs <- data.frame(sender = "A", receiver = "B", sender_idx = 
 restored <- recover(legacy, seed = 627L)
 stopifnot(identical(restored$communication, out), identical(restored$prep$cell_pairs, obj$prep$cell_pairs))
 
+# Old RDS draws with an additive background must keep their original conditional likelihood.
+old <- obj
+colnames(old$draws) <- sub("^alpha", "log_eta", colnames(old$draws))
+background <- matrix(log(0.2), nrow(old$draws), p$G,
+                     dimnames = list(NULL, sprintf("log_B[%d]", seq_len(p$G))))
+old$draws <- cbind(old$draws, background, rho)
+old$config$kappa <- NULL
+set.seed(17)
+actual <- scLRcomm:::posterior_cell_state(p, old$draws[1L, , drop = FALSE], 1L)
+set.seed(17)
+offset <- log(p$size_factor) + (p$batch - 1) / 10
+expected <- scLRcomm:::sample_log_states(p$y[, 1L], offset + log(0.2),
+                 offset + log(0.6) + log(amplitude[p$type, 1L]), log(3), exp(0.5))
+stopifnot(same_numeric(actual, expected))
+
+# Version 0.0.16 used log(size_factor) + delta + alpha + a + log(u).
+signal <- offset + log(0.6) + log(amplitude[p$type, 1L])
+set.seed(79L)
+current <- scLRcomm:::posterior_cell_state(p, obj$draws[1L, , drop = FALSE], 1L, kappa = 4)
+set.seed(79L)
+reference <- scLRcomm:::sample_log_states(p$y[, 1L], rep(-Inf, p$N), signal, log(3), 4)
+stopifnot(same_numeric(current, reference))
+
 # Within-draw ligand and receptor effects cancel on the A->A edge. Multiplying
 # separately averaged factors would give a different answer.
 varying <- obj
@@ -114,9 +150,10 @@ stopifnot(length(unique(partial$draw_ids)) == 3L, nrow(aa) == 1L,
           same_numeric(unlist(aa[summary_cols]), rep(1, 4L)))
 
 # With a single cell type, both partner-weighted averages reduce to self.
-one <- scLRcomm:::prepare_data(pairs[1L, , drop = FALSE], counts[, 1L, drop = FALSE], info[1L, , drop = FALSE])
+one <- scLRcomm:::prepare_data(pairs[1L, , drop = FALSE], counts[, 1L, drop = FALSE],
+                              info[1L, , drop = FALSE])
 one$draws <- make_draws(one$prep, matrix(1, 1L, 2L, dimnames = list("A", c("L1", "R1"))), n = 1L)
-one$config <- list(chains = 1L, iter_sampling = 1L)
+one$config <- list(chains = 1L, iter_sampling = 1L, kappa = 4)
 single <- recover(one, seed = 1L)$communication
 stopifnot(nrow(single$theta) == 1L, single$theta$mean == 1, nrow(single$cell_endpoints) == 2L,
           same_numeric(sort(single$cell_state$mean), sort(single$cell_endpoints$mean)),
@@ -135,5 +172,81 @@ exact_mean <- stats::integrate(function(u) u * unnormalized(u), 0, Inf, rel.tol 
 set.seed(3519L)
 n <- 10000L
 u <- exp(scLRcomm:::sample_log_states(rep(y, n), rep(log(0.2), n), rep(log(1.4), n),
-                                      log_phi = log(4), rho = -log(kappa) / 2))
+                                      log_phi = log(4), kappa = kappa))
 stopifnot(abs(mean(u) - exact_mean) < 6 * stats::sd(u) / sqrt(n))
+
+# With no additive background, swapping the Gamma and NB2 precisions
+# leaves the marginal likelihood unchanged but changes E[u | y].
+moments <- function(k, phi) {
+  f <- function(u) stats::dgamma(u, k, rate = k) * stats::dnbinom(y, size = phi, mu = 1.4 * u)
+  mass <- stats::integrate(f, 0, Inf, rel.tol = 1e-9)$value
+  c(mass, stats::integrate(function(u) u * f(u), 0, Inf, rel.tol = 1e-9)$value / mass)
+}
+m <- moments(kappa, 4)
+swapped <- moments(4, kappa)
+stopifnot(abs(m[1] - swapped[1]) < 1e-9, abs(m[2] - swapped[2]) > 0.1)
+u <- exp(scLRcomm:::sample_log_states(rep(y, n), log_signal = rep(log(1.4), n),
+                                      log_phi = log(4), kappa = kappa))
+stopifnot(abs(mean(u) - m[2]) < 6 * stats::sd(u) / sqrt(n))
+
+# Version 0.0.17 used only size, batch, intercept and the individual state.
+plain <- obj
+plain$config <- list(model = "multiplicative_no_type", kappa = 4)
+plain$draws <- obj$draws[, !startsWith(colnames(obj$draws), "a["), drop = FALSE]
+set.seed(829L)
+rng <- .Random.seed
+post <- recover(plain, seed = 117L)$communication
+stopifnot(identical(.Random.seed, rng), identical(post$cell_state, post$gene_activity),
+          is.null(post$type_effects), identical(post$theta_method, "product_of_type_mean_Z"),
+          nrow(post$type_activity) == p$K * p$G, nrow(post$theta) == p$K^2 * p$P,
+          any(abs(post$theta$mean - 1) > 1e-4))
+regrouped <- plain
+regrouped$prep <- scLRcomm:::prepare_data(pairs, counts, transform(info, cell_type = "C"))$prep
+one_type <- recover(regrouped, seed = 117L)$communication
+stopifnot(identical(one_type$gene_activity[summary_cols], post$gene_activity[summary_cols]),
+          nrow(one_type$theta) == p$P)
+
+# Reconstruct each draw separately. These checks distinguish the mean of a
+# product from the product of posterior means and catch double-counting Z.
+set.seed(117L)
+z <- lapply(seq_len(p$G), function(g) {
+  exp(scLRcomm:::posterior_cell_state(p, plain$draws, g, kappa = 4))
+})
+means <- lapply(z, function(x) {
+  vapply(seq_len(p$K), function(i) rowMeans(x[, p$type == i, drop = FALSE]), numeric(nrow(x)))
+})
+check_summary <- function(row, values) {
+  stopifnot(nrow(row) == 1L,
+            same_numeric(unlist(row[summary_cols]), c(mean(values), quantile(values, c(0.5, 0.025, 0.975)))))
+}
+for (r in seq_len(nrow(post$theta))) {
+  edge <- post$theta[r, ]
+  l <- match(edge$ligand, p$genes)
+  h <- match(edge$receptor, p$genes)
+  i <- match(edge$sender, p$type_levels)
+  j <- match(edge$receiver, p$type_levels)
+  check_summary(edge, means[[l]][, i] * means[[h]][, j])
+}
+check_summary(subset(post$type_activity, gene == "L1" & cell_type == "A"), means[[1L]][, 1L])
+for (role_id in c("L", "R")) {
+  g <- if (role_id == "L") 1L else 3L
+  h <- if (role_id == "L") 3L else 1L
+  check_summary(subset(post$cell_endpoints, cell_id == "c1" & ligand == "L1" &
+                         receptor == "R1" & role == role_id),
+                z[[g]][, 1L] * rowMeans(means[[h]]))
+  check_summary(subset(post$cell_directions, cell_id == "c1" & ligand == "L1" &
+                         receptor == "R1" & role == role_id & sender == "A" & receiver == "A"),
+                z[[g]][, 1L] * means[[h]][, 1L])
+}
+
+# Split a cell type across blocks and force the bounded-memory replay path.
+blocks <- list(1L, 2:3)
+local_state <- function(g, cells) scLRcomm:::posterior_cell_state(p, plain$draws, g, cells, kappa = 4)
+set.seed(32L)
+replay <- scLRcomm:::type_activity_draws(p, nrow(plain$draws), blocks, local_state, cache_limit = 0)
+cached <- scLRcomm:::type_activity_draws(p, nrow(plain$draws), blocks, local_state)
+stopifnot(is.null(replay$saved), identical(replay$log_means, cached$log_means))
+for (g in seq_len(p$G)) {
+  combined <- do.call(cbind, cached$saved[[g]])
+  stopifnot(same_numeric(exp(cached$log_means[[g]][, 1L]), rowMeans(exp(combined[, 1:2]))))
+}

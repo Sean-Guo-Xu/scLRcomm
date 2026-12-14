@@ -1,9 +1,14 @@
-# Fixed prior settings for the joint model.
-gene_priors <- list(log_B_loc = log(0.015), log_B_sd = 1,
-                    log_eta_loc = log(0.15), log_eta_sd = 1.5,
+# Priors for log mu = log(size_factor) + delta + alpha + log(Z).
+gene_priors <- list(alpha_loc = log(0.15), alpha_sd = 1.5,
                     log_phi_loc = log(8), log_phi_sd = 0.65, delta_sd = 0.5)
-hierarchy_priors <- list(mu_nu_loc = 0, mu_nu_sd = 1, s_omega_sd = 0.5,
-                         s_tau_sd = 1, nu_sd = 0.5)
+hierarchy_priors <- list(s_tau_sd = 1)
+
+# log_lambda, tau and the full batch effects are deterministic quantities.
+free_parameter_counts <- function(prep) {
+  g <- prep$G
+  c(s_tau = 1L, tau_std = g, xi = (prep$K - 1L) * g,
+    alpha = g, log_phi = g, delta_free = (prep$H - 1L) * g)
+}
 
 gauss_legendre_01 <- function(n) {
   i <- seq_len(n - 1L)
@@ -14,16 +19,27 @@ gauss_legendre_01 <- function(n) {
   list(nodes = (1 + ev$values[ord]) / 2, weights = ev$vectors[1L, ord]^2)
 }
 
-make_stan_data <- function(prep) {
+check_kappa <- function(kappa) {
+  if (!is.numeric(kappa) || !is.null(dim(kappa)) || length(kappa) != 1L ||
+      !is.finite(kappa) || kappa <= 0 || !is.finite(8 / kappa)) {
+    stop("kappa must be one positive, finite Gamma shape with finite 8 / kappa.", call. = FALSE)
+  }
+}
+
+make_stan_data <- function(prep, kappa = 4) {
+  check_kappa(kappa)
   rule <- gauss_legendre_01(48L)
-  # The likelihood uses every cell and includes each unique gene exactly once.
-  data <- list(N = prep$N, G = prep$G, K = prep$K, H = prep$H, C = prep$C,
+  basis <- prep$type_basis
+  if (is.null(basis)) basis <- type_contrasts(prep$type_levels)
+  data <- list(N = prep$N, G = prep$G, K = prep$K, H = prep$H,
                y = unname(prep$y), size_factor = prep$size_factor,
-               type_id = prep$type, batch_id = prep$batch, component = prep$component,
-               role = match(prep$role, c("L", "R")),
-               T_L = unname(prep$T_L), T_R = unname(prep$T_R),
-               Q = length(rule$nodes), grainsize = 1L)
-  c(data, rule, lapply(gene_priors, rep.int, times = prep$G), hierarchy_priors)
+               batch_id = prep$batch, type_id = prep$type, type_basis = unname(basis),
+               Q = length(rule$nodes), grainsize = 1L, kappa = as.numeric(kappa))
+  priors <- gene_priors
+  for (field in c("alpha_loc", "alpha_sd", "delta_sd")) {
+    priors[[field]] <- rep.int(priors[[field]], prep$G)
+  }
+  c(data, rule, priors, hierarchy_priors)
 }
 
 communication_stan_model <- function(stan_file = system.file("stan", "communication.stan",
@@ -80,27 +96,38 @@ communication_sampling_controls <- function(chains, parallel_chains, threads_per
 # output files expire. Columns of object$draws use Stan names such as a[1,2].
 stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
                      iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
-                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L) {
+                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
+                     kappa = 4) {
   if (!inherits(object, "scLRcomm") || !is.list(object$prep)) {
     stop("object must be a prepared scLRcomm object.", call. = FALSE)
   }
   sampling <- communication_sampling_controls(chains, parallel_chains, threads_per_chain,
                                               iter_warmup, iter_sampling, seed, refresh,
                                               adapt_delta, max_treedepth)
+  data <- make_stan_data(object$prep, kappa)
   stan_file <- system.file("stan", "communication.stan", package = "scLRcomm", mustWork = TRUE)
   model <- communication_stan_model(stan_file)
-  data <- make_stan_data(object$prep)
   run <- do.call(model$sample, c(list(data = data, show_messages = TRUE, diagnostics = NULL), sampling))
   codes <- run$return_codes()
   if (length(codes) != sampling$chains || anyNA(codes) || any(codes != 0L)) {
     stop("Sampling did not complete for every chain. See the CmdStan console output.", call. = FALSE)
   }
   result <- read_stan_chains(run$output_files(), sampling$iter_sampling, sampling$max_treedepth)
+  counts <- free_parameter_counts(object$prep)
+  blocks <- sub("\\[.*$", "", dimnames(result$draws)[[3L]])
+  sampled <- blocks[!blocks %in% c("lp__", "tau", "log_lambda", "delta")]
+  if (length(sampled) != sum(counts) ||
+      sum(blocks == "log_lambda") != data$K * data$G ||
+      any(tabulate(match(sampled, names(counts)), nbins = length(counts)) != counts)) {
+    stop("The sampled Stan parameter blocks do not match the prepared model.", call. = FALSE)
+  }
   object$parameter_summary <- posterior::summarise_draws(result$draws)
   object$diagnostic_summary <- result$diagnostics
   object$draws <- unclass(posterior::as_draws_matrix(result$draws))
-  object$config <- c(sampling, list(q = data$Q, grainsize = data$grainsize, priors = gene_priors,
-                                    hierarchy = hierarchy_priors,
+  object$config <- c(sampling, list(q = data$Q, grainsize = data$grainsize,
+                                    model = "gamma_type_mean", kappa = data$kappa,
+                                    n_parameters = sum(counts), parameter_counts = counts,
+                                    priors = gene_priors, hierarchy = hierarchy_priors,
                                     cmdstan_version = as.character(cmdstanr::cmdstan_version()),
                                     stan_md5 = unname(tools::md5sum(stan_file))))
   # On a refit any derived communication scores belonged to the previous draws.
@@ -108,7 +135,7 @@ stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_
   object
 }
 
-# Retain the chain dimension for R-hat and ESS. CmdStan CSV stores a[1,2] as a.1.2.
+# Retain the chain dimension for R-hat and ESS. CmdStan CSV uses dot indices.
 read_stan_chains <- function(files, n_draws, max_treedepth) {
   chains <- lapply(files, utils::read.csv, comment.char = "#", check.names = FALSE)
   if (!length(chains)) stop("No CmdStan chain files supplied.", call. = FALSE)

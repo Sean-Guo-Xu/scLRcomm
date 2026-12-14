@@ -15,22 +15,35 @@ posterior_communication(object, n_draws = NULL, seed = 20261126L)
   \item{seed}{Random seed for recovery.}
 }
 \details{
-For ligand \eqn{m}, receptor \eqn{n}, sender type \eqn{i} and receiver type
-\eqn{j}, the directed potential is
-\deqn{\Theta_{ij} = \exp(a_{i,m} + a_{j,n}).}{Theta[i,j] = exp(a[i,m] + a[j,n]).}
-The sender mean \eqn{\lambda^L_i} is the row average of \eqn{\Theta} using
-the receiver reference weights. The receiver mean \eqn{\lambda^R_j} is the
+Each posterior draw supplies fitted Gamma means \eqn{\lambda_{t,g}}.
+For a pair \eqn{p=(m,n)} with ligand \eqn{m} and receptor \eqn{n}, the
+directed potential from type \eqn{i} to type \eqn{j} is
+\deqn{\Theta_{ij,p} = \lambda_{i,m} \lambda_{j,n}.}
+The table \code{lambda} reports the fitted means for individual genes.
+The table \code{type_means} reports pair-specific averages. The sender
+score is the row average of \eqn{\Theta} using
+the receiver reference weights. The receiver score is the
 column average using the sender reference weights. Both averages use all
 observed partner types, including the cell's own type.
 
 At each retained global draw, a cell's gene state \eqn{u} is sampled
 conditional on its observed count, size factor, batch effect and fitted
 gene parameters under the Gamma prior and negative-binomial likelihood.
-For a cell of type \eqn{i}, its sender endpoint is
-\eqn{u_m \lambda^L_i}. For a cell of type \eqn{j}, its receiver endpoint
-is \eqn{u_n \lambda^R_j}. The directed outgoing and incoming scores are
-\eqn{u_m \Theta_{ij}} and \eqn{u_n \Theta_{ij}}, respectively. Products are
-formed within each draw and then summarised across draws.
+The table \code{cell_state} reports this unit-prior-mean state.
+The table \code{gene_activity} reports \eqn{Z_{cg}=\lambda_{t,g}u_{cg}}.
+For new fits, the expression mean is the product of the size factor,
+batch multiplier, gene baseline and \eqn{Z_{cg}}. Recovery uses the
+fixed shape recorded in \code{config$kappa}.
+The outgoing score from cell \eqn{a} to type \eqn{j} is
+\eqn{Z_{am} \lambda_{j,n}}. The incoming score from type \eqn{i} to cell
+\eqn{b} is \eqn{\lambda_{i,m} Z_{bn}}. Cell endpoints average these scores over
+partner types using the reference weights. Products are formed within
+each draw and then summarised across draws. Shared genes use identical
+recovered cell states across all their pairs in a fit.
+
+Older fits retain their original observation and scoring rules. In
+particular, version 0.0.17 used sample averages across the recovered cells.
+Refit from counts to estimate the type-specific Gamma means.
 }
 \value{
 The same fitted object with the posterior summary tables, draw indices and
