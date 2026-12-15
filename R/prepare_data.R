@@ -138,7 +138,12 @@ print.scLRcomm <- function(x, ...) {
     if (!is.null(x$config$n_parameters)) {
       cat(sprintf("Free parameters = %d, fixed kappa = %g\n", x$config$n_parameters, x$config$kappa))
     }
-    cat(sprintf("Posterior draws = %d, chains = %d\n", nrow(x$draws), x$config$chains))
+    if (identical(x$config$method, "advi")) {
+      cat(sprintf("Mean-field ADVI, approximate posterior draws = %d, ELBO converged = %s\n",
+                  nrow(x$draws), x$diagnostic_summary$elbo_converged))
+    } else {
+      cat(sprintf("MCMC, posterior draws = %d, chains = %d\n", nrow(x$draws), x$config$chains))
+    }
   }
   invisible(x)
 }

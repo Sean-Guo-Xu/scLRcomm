@@ -25,6 +25,8 @@ cell_info <- data.frame(cell_type = c("A", "B", "A", "B"),
                         libsize = c(120L, 150L, 140L, 135L),
                         row.names = colnames(counts))
 fit <- fit_communication(pairs, counts, cell_info)
+fit$config$method
+fit$diagnostic_summary
 fit$config$parameter_counts
 fit$communication$lambda
 fit$communication$theta
@@ -34,6 +36,29 @@ The example uses synthetic counts to demonstrate the interface. A missing
 partner excludes only that pair. No expression threshold is imposed. The
 optional batch column defaults to one batch. The name library_size is also
 accepted for libsize.
+
+## Choose an inference method
+
+Both fitting functions default to mean-field ADVI for fast screening.
+To reproduce the previous NUTS workflow, set `method = "mcmc"` explicitly.
+Supplying chain settings alone leaves ADVI selected.
+
+~~~r
+fit_mcmc <- fit_communication(pairs, counts, cell_info, method = "mcmc",
+                              chains = 4L, iter_warmup = 1000L, iter_sampling = 500L)
+fit_mcmc$diagnostic_summary
+~~~
+
+`advi_iter` caps optimisation at 10,000 iterations by default. `advi_draws`
+controls how many draws to keep from the approximation (default 2,000).
+For either method, `posterior_draws` can limit the draws used for communication
+summaries and cell recovery while the fit keeps all global draws.
+
+Check `fit$diagnostic_summary$elbo_converged` for ADVI. Even after convergence,
+the approximation can understate uncertainty. A large `max_weight` or small
+`importance_ess` relative to the draw count can flag a poor approximation.
+Refit priority groups with MCMC and check chain diagnostics before relying
+on interval estimates.
 
 ## Fit multiple groups
 
@@ -49,7 +74,10 @@ activity <- fit_communication_batch(pairs = pairs, counts = counts,
                                     output = "activity.rds")
 ~~~
 
-Each worker calls fit_communication for one group at a time. Only the
+Each worker calls `fit_communication` for one group at a time. With the
+default ADVI settings, 32 cores can fit up to 32 groups concurrently.
+Each group uses a budget of `threads_per_chain` cores for ADVI or
+`parallel_chains * threads_per_chain` for MCMC. Only the
 coordinator saves results. Each completed group updates the cumulative RDS
 for this run. Use a separate path when manually running unfinished groups.
 With output = NULL the function returns the list in memory.
@@ -84,7 +112,7 @@ fits retain their original scoring method during posterior recovery.
 | R/fit_communication.R | Public single-group entry point |
 | R/fit_communication_batch.R | Dynamic group scheduling and incremental saving |
 | R/prepare_data.R | Input validation, pair matching, type contrasts and S3 objects |
-| R/stan_fit.R | Priors, quadrature, CmdStanR sampling and diagnostics |
+| R/stan_fit.R | Priors, quadrature, ADVI, NUTS and diagnostics |
 | inst/stan/communication.stan | Hierarchical Gamma means and marginal NB2 likelihood |
 | R/cell_state.R | Conditional sampling of individual relative activities |
 | R/posterior.R | Matched-draw summaries, type potentials and cell scores |

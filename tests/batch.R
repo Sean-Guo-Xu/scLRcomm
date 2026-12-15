@@ -17,6 +17,10 @@ stopifnot(all(names(formals(fit_communication)) %in% names(defaults)),
           identical(defaults$pairs, quote(expr = )),
           identical(defaults$output, NULL),
           eval(defaults$parallel_chains) == 1L, eval(defaults$threads_per_chain) == 1L)
+for (f in list(fit_communication, fit_communication_batch, scLRcomm:::stan_fit)) {
+  args <- formals(f)
+  stopifnot(identical(args$method, "advi"), args$advi_iter == 10000L, args$advi_draws == 2000L)
+}
 
 expect_error <- function(expr, label = NULL) {
   result <- tryCatch(expr, error = identity)
@@ -28,9 +32,24 @@ expect_error(fit_communication_batch(NULL, counts, cells), "pairs")
 for (n in list(0L, 1.5, NA_integer_)) {
   expect_error(fit_communication_batch(pairs, counts, cells, cores = n), "cores")
 }
-expect_error(fit_communication_batch(pairs, counts, cells, cores = 2L,
+expect_error(fit_communication_batch(pairs, counts, cells, method = "mcmc", cores = 2L,
                                      parallel_chains = 2L, threads_per_chain = 2L), "cores")
-expect_error(fit_communication_batch(pairs, counts, cells, output = TRUE), "output")
+expect_error(fit_communication_batch(pairs, counts, cells, cores = 1L,
+                                     threads_per_chain = 2L), "cores")
+# ADVI budgets one fit per group, even with more parallel chains requested.
+expect_error(fit_communication_batch(pairs, counts, cells, cores = 1L, parallel_chains = 4L,
+                                     output = TRUE), "output")
+for (f in list(fit_communication, fit_communication_batch)) {
+  for (method in list("m", "ad", "other", NA_character_, c("advi", "mcmc"))) {
+    expect_error(f(pairs[1L, ], counts, cells, method = method), "method")
+  }
+  expect_error(f(pairs[1L, ], counts, cells, advi_iter = 0L), "advi_iter")
+  expect_error(f(pairs[1L, ], counts, cells, advi_draws = 1.5), "advi_draws")
+  expect_error(f(pairs[1L, ], counts, cells, method = "ADVI", advi_draws = 3L,
+                 posterior_draws = 4L), "posterior_draws")
+  expect_error(f(pairs[1L, ], counts, cells, method = "MCMC", chains = 2L,
+                 iter_sampling = 3L, posterior_draws = 7L), "posterior_draws")
+}
 for (k in list(NULL, NA, TRUE, "2", 0, -1, Inf, numeric(0), c(1, 2), matrix(2))) {
   expect_error(fit_communication_batch(pairs, counts, cells, kappa = k), "kappa")
   expect_error(fit_communication(pairs[1L, ], counts, cells, kappa = k), "kappa")
@@ -61,7 +80,20 @@ stopifnot(identical(names(kept), c("zeta", "alpha")), identical(kept$zeta$recept
           identical(kept$alpha, groups$alpha), identical(scLRcomm:::match_pair_groups(groups, rownames(counts)), groups))
 
 if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
-  settings <- list(counts = counts, cell_info = cells, chains = 2L, iter_warmup = 5L,
+  # Default ADVI must propagate through the parallel workers and checkpoint.
+  path <- tempfile(fileext = ".rds")
+  vi <- fit_communication_batch(pairs[1:2, ], counts, cells, cores = 2L, output = path,
+                                parallel_chains = 4L, advi_iter = 1000L, advi_draws = 8L,
+                                posterior_draws = 3L, seed = 714L, refresh = 0L)
+  stopifnot(identical(names(vi), c("zeta", "beta")), identical(vi, readRDS(path)))
+  unlink(path)
+  for (fit in vi) {
+    stopifnot(identical(fit$config$method, "advi"), nrow(fit$draws) == 8L,
+              length(fit$communication$draw_ids) == 3L,
+              nrow(fit$communication$gene_activity) == fit$prep$N * fit$prep$G)
+  }
+
+  settings <- list(counts = counts, cell_info = cells, method = "mcmc", chains = 2L, iter_warmup = 5L,
                    iter_sampling = 5L, seed = 714L, refresh = 0L, max_treedepth = 2L,
                    posterior_draws = 3L)
   serial <- do.call(fit_communication_batch, c(list(pairs = pairs, cores = 1L), settings))
@@ -114,6 +146,7 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
     fit <- serial[[group]]
     group_pairs <- pairs[pairs$group == group, c("ligand", "receptor")]
     stopifnot(inherits(fit, "scLRcomm"), identical(fit$prep$pairs$ligand, group_pairs$ligand),
+              identical(fit$config$method, "mcmc"),
               fit$config$n_parameters == 1L + fit$prep$G * (fit$prep$K + fit$prep$H + 1L),
               fit$communication$theta_method == "product_of_lambda",
               nrow(fit$communication$lambda) == fit$prep$G * fit$prep$K,

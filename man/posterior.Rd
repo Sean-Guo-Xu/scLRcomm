@@ -15,7 +15,10 @@ posterior_communication(object, n_draws = NULL, seed = 20261126L)
   \item{seed}{Random seed for recovery.}
 }
 \details{
-Each posterior draw supplies fitted Gamma means \eqn{\lambda_{t,g}}.
+The same recovery procedure applies to draws from the ADVI approximation
+and draws from MCMC chains. Under ADVI, reported intervals reflect the
+variational approximation and may underestimate uncertainty.
+Each global draw supplies fitted Gamma means \eqn{\lambda_{t,g}}.
 For a pair \eqn{p=(m,n)} with ligand \eqn{m} and receptor \eqn{n}, the
 directed potential from type \eqn{i} to type \eqn{j} is
 \deqn{\Theta_{ij,p} = \lambda_{i,m} \lambda_{j,n}.}

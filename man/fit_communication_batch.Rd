@@ -12,7 +12,8 @@ fit_communication_batch(pairs, counts, cell_info,
                         iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                         refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
                         posterior_draws = NULL, cores = 2L, output = NULL,
-                        kappa = 4)
+                        kappa = 4, method = "advi", advi_iter = 10000L,
+                        advi_draws = 2000L)
 }
 \arguments{
   \item{pairs}{Required user-supplied data frame with columns \code{ligand},
@@ -32,12 +33,13 @@ fit_communication_batch(pairs, counts, cell_info,
   \item{chains}{Number of MCMC chains to run per group.}
   \item{parallel_chains}{Maximum number of chains to run concurrently per
   group. The default runs all chains successively on the group's worker.}
-  \item{threads_per_chain}{Number of CPU threads available to each chain.}
+  \item{threads_per_chain}{Number of CPU threads available to each ADVI fit
+  or each MCMC chain.}
   \item{iter_warmup, iter_sampling}{Warmup and retained iterations per chain.}
   \item{seed}{Base seed for the fits and single-cell recovery. Group seeds
   are determined by the order in which groups first appear in \code{pairs},
   independently of which worker receives each group.}
-  \item{refresh}{How often CmdStan prints sampling progress. Zero suppresses
+  \item{refresh}{How often CmdStan prints fitting progress. Zero suppresses
   iteration updates.}
   \item{adapt_delta}{Target acceptance probability during adaptation.}
   \item{max_treedepth}{Maximum NUTS tree depth.}
@@ -53,6 +55,12 @@ fit_communication_batch(pairs, counts, cell_info,
   \item{kappa}{Fixed positive Gamma shape applied to every gene in all
   groups. The default of 4 gives a within-type prior coefficient of
   variation of 0.5. NB2 precision remains gene-specific in each fit.}
+  \item{method}{Inference method for all groups. Use \code{"advi"} for
+  mean-field variational inference (default) or \code{"mcmc"} for NUTS
+  sampling. Method names are case insensitive.}
+  \item{advi_iter}{Maximum number of ADVI optimisation iterations per group.}
+  \item{advi_draws}{Number of global draws to retain from each group's
+  variational approximation.}
 }
 \details{
 Before dispatch, the coordinator matches each ligand and receptor to the row
@@ -61,11 +69,16 @@ threshold is applied. Empty groups are skipped. If no pair matches, the
 function stops before fitting. Each retained group keeps its original name,
 order and seed. All groups use the same cells and supplied whole-RNA depths.
 
-With \code{cores = 32L} and the default single concurrent chain and thread
-per group, up to 32 groups run at once. A worker starts another group as
-soon as it finishes. Increasing within-group parallelism reduces the number
-of concurrent groups that fit in the same CPU budget. For example, four
-concurrent chains with two threads each allow up to four groups on 32 cores.
+ADVI ignores chain-specific arguments. To use MCMC, set \code{method = "mcmc"}
+explicitly. ADVI can underestimate uncertainty, so consider checking important
+groups with MCMC. See \code{\link{fit_communication}} for method-specific
+controls and diagnostics.
+
+Each group reserves \code{threads_per_chain} cores for ADVI or
+\code{parallel_chains * threads_per_chain} cores for MCMC. With
+\code{cores = 32L} and the default settings, up to 32 groups run at once.
+For MCMC, four concurrent chains with two threads each allow up to four
+groups on 32 cores. A worker starts another group as soon as it finishes.
 
 Input checks follow \code{\link{fit_communication}}. Each group is fitted
 independently. The scale for gene-specific type contrasts is shared within
@@ -86,7 +99,8 @@ element is a complete \code{\link{scLRcomm-class}} object as returned by
 \code{result[["g"]]$communication$cell_endpoints} contains per-cell sender
 and receiver activities.
 Use \code{result[["g"]]$config$n_parameters} to inspect the number of
-free parameters estimated in that group.
+free parameters estimated in that group and \code{result[["g"]]$config$method}
+to inspect the inference method.
 }
 \examples{
 \dontrun{
@@ -99,6 +113,15 @@ result <- fit_communication_batch(pairs = pairs, counts = counts,
 names(result)
 head(result[[1L]]$communication$lambda)
 head(result[[1L]]$communication$cell_endpoints)
+
+# Refit the first retained group using four concurrent MCMC chains.
+selected <- pairs
+if ("group" \%in\% names(pairs)) {
+  selected <- pairs[pairs$group == names(result)[1L], , drop = FALSE]
+}
+check <- fit_communication_batch(selected, counts, cell_info, cores = 4L,
+                                 method = "mcmc", parallel_chains = 4L)
+check[[1L]]$diagnostic_summary
 }
 }
 \seealso{\code{\link{fit_communication}}}

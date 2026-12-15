@@ -63,68 +63,91 @@ communication_stan_model <- function(stan_file = system.file("stan", "communicat
   cmdstanr::cmdstan_model(source_file, cpp_options = list(stan_threads = TRUE))
 }
 
-communication_sampling_controls <- function(chains, parallel_chains, threads_per_chain,
-                                            iter_warmup, iter_sampling, seed, refresh,
-                                            adapt_delta, max_treedepth) {
-  sampling <- list(chains = chains, parallel_chains = parallel_chains,
-                   threads_per_chain = threads_per_chain, iter_warmup = iter_warmup,
-                   iter_sampling = iter_sampling, seed = seed, refresh = refresh,
-                   max_treedepth = max_treedepth)
-  for (field in names(sampling)) {
-    x <- sampling[[field]]
+check_inference_method <- function(method) {
+  if (!is.character(method) || length(method) != 1L || !is.null(dim(method)) ||
+      is.na(method) || !tolower(method) %in% c("advi", "mcmc")) {
+    stop("method must be either 'advi' or 'mcmc'.", call. = FALSE)
+  }
+  unname(tolower(method))
+}
+
+# Keep only active public controls so batch workers and single fits agree.
+communication_fit_controls <- function(method, advi_iter, advi_draws, chains, parallel_chains,
+                                       threads_per_chain, iter_warmup, iter_sampling, seed,
+                                       refresh, adapt_delta, max_treedepth) {
+  method <- check_inference_method(method)
+  controls <- list(threads_per_chain = threads_per_chain, seed = seed, refresh = refresh)
+  if (method == "advi") {
+    controls <- c(controls, list(advi_iter = advi_iter, advi_draws = advi_draws))
+  } else {
+    controls <- c(controls, list(chains = chains, parallel_chains = parallel_chains,
+                                 iter_warmup = iter_warmup, iter_sampling = iter_sampling,
+                                 max_treedepth = max_treedepth))
+  }
+  for (field in names(controls)) {
+    x <- controls[[field]]
     lower <- if (field %in% c("iter_warmup", "seed", "refresh")) 0L else 1L
-    if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x != floor(x) ||
-        x < lower || x > .Machine$integer.max) {
+    if (!is.numeric(x) || !is.null(dim(x)) || length(x) != 1L || !is.finite(x) ||
+        x != floor(x) || x < lower || x > .Machine$integer.max) {
       stop(sprintf("%s must be a single whole number from %d to %d.",
                    field, lower, .Machine$integer.max), call. = FALSE)
     }
-    sampling[[field]] <- as.integer(x)
+    controls[[field]] <- as.integer(x)
   }
-  if (!is.numeric(adapt_delta) || length(adapt_delta) != 1L || !is.finite(adapt_delta) ||
-      adapt_delta <= 0 || adapt_delta >= 1) {
-    stop("adapt_delta must lie strictly between 0 and 1.", call. = FALSE)
+  if (method == "mcmc") {
+    if (!is.numeric(adapt_delta) || !is.null(dim(adapt_delta)) || length(adapt_delta) != 1L ||
+        !is.finite(adapt_delta) || adapt_delta <= 0 || adapt_delta >= 1) {
+      stop("adapt_delta must lie strictly between 0 and 1.", call. = FALSE)
+    }
+    controls$parallel_chains <- min(controls$parallel_chains, controls$chains)
+    controls$adapt_delta <- adapt_delta
   }
-  sampling$parallel_chains <- min(sampling$parallel_chains, sampling$chains)
-  sampling$adapt_delta <- adapt_delta
-  sampling$adapt_engaged <- sampling$iter_warmup > 0L
-  sampling$init <- 0.5
-  sampling$sig_figs <- 14L
-  sampling
+  controls$method <- method
+  controls
 }
 
 # Fit a prepared object and materialize the results before CmdStan's temporary
-# output files expire. Columns of object$draws use Stan names such as a[1,2].
+# output files expire. Both methods use the same model and parameter labels.
 stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
                      iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                      refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
-                     kappa = 4) {
+                     kappa = 4, method = "advi", advi_iter = 10000L, advi_draws = 2000L) {
   if (!inherits(object, "scLRcomm") || !is.list(object$prep)) {
     stop("object must be a prepared scLRcomm object.", call. = FALSE)
   }
-  sampling <- communication_sampling_controls(chains, parallel_chains, threads_per_chain,
-                                              iter_warmup, iter_sampling, seed, refresh,
-                                              adapt_delta, max_treedepth)
+  controls <- communication_fit_controls(method, advi_iter, advi_draws, chains, parallel_chains,
+                                          threads_per_chain, iter_warmup, iter_sampling, seed,
+                                          refresh, adapt_delta, max_treedepth)
   data <- make_stan_data(object$prep, kappa)
   stan_file <- system.file("stan", "communication.stan", package = "scLRcomm", mustWork = TRUE)
   model <- communication_stan_model(stan_file)
-  run <- do.call(model$sample, c(list(data = data, show_messages = TRUE, diagnostics = NULL), sampling))
-  codes <- run$return_codes()
-  if (length(codes) != sampling$chains || anyNA(codes) || any(codes != 0L)) {
-    stop("Sampling did not complete for every chain. See the CmdStan console output.", call. = FALSE)
+  controls$init <- 0.5
+  controls$sig_figs <- 14L
+  if (controls$method == "advi") {
+    controls$algorithm <- "meanfield"
+    controls$tol_rel_obj <- 0.01
+    result <- run_advi(model, data, controls)
+  } else {
+    controls$adapt_engaged <- controls$iter_warmup > 0L
+    controls$algorithm <- "nuts"
+    result <- run_mcmc(model, data, controls)
   }
-  result <- read_stan_chains(run$output_files(), sampling$iter_sampling, sampling$max_treedepth)
   counts <- free_parameter_counts(object$prep)
-  blocks <- sub("\\[.*$", "", dimnames(result$draws)[[3L]])
+  blocks <- sub("\\[.*$", "", posterior::variables(result$draws))
   sampled <- blocks[!blocks %in% c("lp__", "tau", "log_lambda", "delta")]
   if (length(sampled) != sum(counts) ||
       sum(blocks == "log_lambda") != data$K * data$G ||
       any(tabulate(match(sampled, names(counts)), nbins = length(counts)) != counts)) {
-    stop("The sampled Stan parameter blocks do not match the prepared model.", call. = FALSE)
+    stop("The fitted Stan parameter blocks do not match the prepared model.", call. = FALSE)
   }
-  object$parameter_summary <- posterior::summarise_draws(result$draws)
+  object$parameter_summary <- if (controls$method == "advi") {
+    posterior::summarise_draws(result$draws, posterior::default_summary_measures())
+  } else {
+    posterior::summarise_draws(result$draws)
+  }
   object$diagnostic_summary <- result$diagnostics
   object$draws <- unclass(posterior::as_draws_matrix(result$draws))
-  object$config <- c(sampling, list(q = data$Q, grainsize = data$grainsize,
+  object$config <- c(controls, list(q = data$Q, grainsize = data$grainsize,
                                     model = "gamma_type_mean", kappa = data$kappa,
                                     n_parameters = sum(counts), parameter_counts = counts,
                                     priors = gene_priors, hierarchy = hierarchy_priors,
@@ -135,6 +158,94 @@ stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_
   object
 }
 
+run_mcmc <- function(model, data, controls) {
+  sampling <- controls
+  sampling$method <- sampling$algorithm <- NULL
+  run <- do.call(model$sample, c(list(data = data, show_messages = TRUE, diagnostics = NULL), sampling))
+  codes <- run$return_codes()
+  if (length(codes) != sampling$chains || anyNA(codes) || any(codes != 0L)) {
+    stop("Sampling did not complete for every chain. See the CmdStan console output.", call. = FALSE)
+  }
+  read_stan_chains(run$output_files(), sampling$iter_sampling, sampling$max_treedepth)
+}
+
+run_advi <- function(model, data, controls) {
+  run <- model$variational(
+    data = data, algorithm = controls$algorithm, seed = controls$seed, init = controls$init,
+    iter = controls$advi_iter, output_samples = controls$advi_draws,
+    grad_samples = 1L, elbo_samples = 100L, eval_elbo = 100L,
+    tol_rel_obj = controls$tol_rel_obj, threads = controls$threads_per_chain,
+    refresh = controls$refresh, sig_figs = controls$sig_figs, show_messages = controls$refresh > 0L
+  )
+  codes <- run$return_codes()
+  if (length(codes) != 1L || is.na(codes) || codes != 0L) {
+    stop("ADVI did not complete. See the CmdStan console output.", call. = FALSE)
+  }
+  result <- read_advi_draws(run$output_files(), controls$advi_draws)
+  # CmdStan can return success even when optimisation hit its iteration cap.
+  output <- utils::capture.output(run$output())
+  progress <- advi_progress(output, controls$advi_iter)
+  if (identical(progress$elbo_converged, FALSE)) {
+    warning("ADVI reached advi_iter without ELBO convergence. Review this fit.", call. = FALSE)
+  }
+  result$diagnostics <- data.frame(progress, importance_ess = result$importance_ess,
+                                   max_weight = result$max_weight)
+  result
+}
+
+advi_progress <- function(output, advi_iter) {
+  converged <- any(grepl("ELBO CONVERGED", output, ignore.case = TRUE))
+  capped <- any(grepl("maximum number of iterations", output, ignore.case = TRUE))
+  iterations <- NA_integer_
+  if (converged) {
+    rows <- grep("^\\s*[0-9]+\\s+[-+0-9.]", output, value = TRUE)
+    if (length(rows)) iterations <- as.integer(sub("^\\s*([0-9]+).*", "\\1", rows[length(rows)]))
+  } else if (capped) {
+    iterations <- advi_iter
+  } else {
+    converged <- NA
+  }
+  list(elbo_converged = converged, iterations = iterations)
+}
+
+# CmdStan CSV uses dot indices, while downstream code uses bracket indices.
+stan_labels <- function(labels) {
+  indexed <- grepl("\\.[0-9]", labels)
+  labels[indexed] <- vapply(strsplit(labels[indexed], ".", fixed = TRUE), function(parts) {
+    sprintf("%s[%s]", parts[1L], paste(parts[-1L], collapse = ","))
+  }, character(1L))
+  labels
+}
+
+read_advi_draws <- function(file, advi_draws) {
+  if (length(file) != 1L) stop("Expected one CmdStan ADVI output file.", call. = FALSE)
+  csv <- utils::read.csv(file, comment.char = "#", check.names = FALSE)
+  keep <- !endsWith(names(csv), "__")
+  # CmdStan writes the variational location first, followed by random draws.
+  if (nrow(csv) != as.double(advi_draws) + 1 || !any(keep) || anyDuplicated(names(csv)) ||
+      !"lp__" %in% names(csv)) {
+    stop("Incomplete or mismatched CmdStan ADVI output.", call. = FALSE)
+  }
+  draws <- as.matrix(csv[-1L, keep, drop = FALSE])
+  if (!is.numeric(draws) || any(!is.finite(draws))) {
+    stop("Invalid parameter values in CmdStan ADVI output.", call. = FALSE)
+  }
+  colnames(draws) <- stan_labels(colnames(draws))
+  # Raw importance weights are diagnostic only. Scores use unweighted ADVI draws.
+  importance_ess <- max_weight <- NA_real_
+  if (all(c("log_p__", "log_g__") %in% names(csv))) {
+    log_w <- csv$log_p__[-1L] - csv$log_g__[-1L]
+    if (all(is.finite(log_w))) {
+      w <- exp(log_w - max(log_w))
+      w <- w / sum(w)
+      importance_ess <- 1 / sum(w^2)
+      max_weight <- max(w)
+    }
+  }
+  list(draws = posterior::as_draws_matrix(draws), importance_ess = importance_ess,
+       max_weight = max_weight)
+}
+
 # Retain the chain dimension for R-hat and ESS. CmdStan CSV uses dot indices.
 read_stan_chains <- function(files, n_draws, max_treedepth) {
   chains <- lapply(files, utils::read.csv, comment.char = "#", check.names = FALSE)
@@ -143,11 +254,7 @@ read_stan_chains <- function(files, n_draws, max_treedepth) {
   required <- c("lp__", "energy__", "treedepth__", "divergent__")
   if (!all(required %in% cols)) stop("Incomplete CmdStan diagnostic columns.", call. = FALSE)
   keep <- cols == "lp__" | !endsWith(cols, "__")
-  labels <- cols[keep]
-  indexed <- grepl("\\.[0-9]", labels)
-  labels[indexed] <- vapply(strsplit(labels[indexed], ".", fixed = TRUE), function(parts) {
-    sprintf("%s[%s]", parts[1L], paste(parts[-1L], collapse = ","))
-  }, character(1L))
+  labels <- stan_labels(cols[keep])
   draws <- array(NA_real_, dim = c(n_draws, length(chains), length(labels)),
                  dimnames = list(iteration = NULL, chain = seq_along(chains), variable = labels))
   diagnostics <- vector("list", length(chains))

@@ -3,7 +3,8 @@ fit_communication_batch <- function(pairs, counts, cell_info,
                                     iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
                                     posterior_draws = NULL, cores = 2L, output = NULL,
-                                    kappa = 4) {
+                                    kappa = 4, method = "advi",
+                                    advi_iter = 10000L, advi_draws = 2000L) {
   if (missing(pairs)) {
     stop("Supply pairs with ligand, receptor and optional group columns.", call. = FALSE)
   }
@@ -12,13 +13,14 @@ fit_communication_batch <- function(pairs, counts, cell_info,
       cores < 1 || cores > .Machine$integer.max || cores != floor(cores)) {
     stop("cores must be a positive whole number.", call. = FALSE)
   }
-  controls <- communication_sampling_controls(chains, parallel_chains, threads_per_chain,
-                                               iter_warmup, iter_sampling, seed, refresh,
-                                               adapt_delta, max_treedepth)
-  check_posterior_draws(posterior_draws, chains, iter_sampling)
-  cores_per_group <- as.double(controls$parallel_chains) * controls$threads_per_chain
+  controls <- communication_fit_controls(method, advi_iter, advi_draws, chains, parallel_chains,
+                                          threads_per_chain, iter_warmup, iter_sampling, seed,
+                                          refresh, adapt_delta, max_treedepth)
+  check_posterior_draws(posterior_draws, controls$method, advi_draws, chains, iter_sampling)
+  parallel_fits <- if (controls$method == "advi") 1L else controls$parallel_chains
+  cores_per_group <- as.double(parallel_fits) * controls$threads_per_chain
   if (cores_per_group > cores) {
-    stop("The concurrent chains and threads for one group exceed cores.", call. = FALSE)
+    stop("The number of threads for one group exceeds cores.", call. = FALSE)
   }
   if (!is.null(output)) {
     if (!is.character(output) || length(output) != 1L || is.na(output) ||
@@ -48,12 +50,12 @@ fit_communication_batch <- function(pairs, counts, cell_info,
     list(group = group_names[i], pairs = p, counts = input$counts[genes, , drop = FALSE],
          seed = as.integer(group_seed))
   })
-  controls[c("init", "adapt_engaged", "sig_figs")] <- NULL
   controls$posterior_draws <- posterior_draws
   controls$kappa <- kappa
   fit_job <- batch_group_runner(input$cell_info, controls)
   workers <- min(length(jobs), floor(cores / cores_per_group))
-  message(sprintf("Fitting %d groups with %d local worker(s).", length(jobs), workers))
+  message(sprintf("Fitting %d groups by %s with %d local worker(s).",
+                  length(jobs), toupper(controls$method), workers))
   fits <- stats::setNames(vector("list", length(groups)), group_names)
   collect <- function(group, fit) {
     fits[[group]] <<- fit

@@ -50,15 +50,57 @@ stopifnot(d$Q == 48L, length(d$nodes) == d$Q, length(d$weights) == d$Q,
 
 # Invalid MCMC controls must be rejected before accessing a local toolchain.
 for (controls in list(list(chains = 0L), list(iter_sampling = 1.5), list(kappa = NA))) {
-  err <- tryCatch(do.call(scLRcomm:::stan_fit, c(list(obj), controls)),
+  err <- tryCatch(do.call(scLRcomm:::stan_fit, c(list(obj, method = "mcmc"), controls)),
                   error = conditionMessage)
   stopifnot(is.character(err), grepl(names(controls), err, fixed = TRUE))
 }
 
-# Run explicitly on a machine with CmdStan installed. This short two-chain
-# run fits the synthetic counts and checks the returned object.
+# The first CmdStan ADVI row is a point estimate. Only the next two rows
+# contribute draws and weights. The common offset tests stable normalization.
+csv <- tempfile(fileext = ".csv")
+lines <- c("# method = variational",
+           "lp__,log_p__,log_g__,alpha.1,log_lambda.1.2",
+           "0,0,0,99,99", "0,-3,-1003,1,2", "0,-4,-1005,3,4")
+writeLines(lines, csv)
+vi <- scLRcomm:::read_advi_draws(csv, 2L)
+weights <- c(1, exp(1)) / (1 + exp(1))
+stopifnot(identical(dim(vi$draws), c(2L, 2L)),
+          identical(colnames(vi$draws), c("alpha[1]", "log_lambda[1,2]")),
+          all(as.numeric(vi$draws) == c(1, 3, 2, 4)),
+          abs(vi$importance_ess - 1 / sum(weights^2)) < 1e-10,
+          abs(vi$max_weight - max(weights)) < 1e-10)
+for (bad in list(lines[1:3], sub(",3,4$", ",NaN,4", lines))) {
+  writeLines(bad, csv)
+  err <- tryCatch(scLRcomm:::read_advi_draws(csv, 2L), error = identity)
+  stopifnot(inherits(err, "error"))
+}
+unlink(csv)
+
+# A successful return code does not imply that the ELBO criterion was met.
+progress <- scLRcomm:::advi_progress
+done <- progress(c("   100  -43.12  1.0", "   200  -43.07  0.1  MEDIAN ELBO CONVERGED"), 500L)
+cap <- progress("The maximum number of iterations is reached!", 150L)
+unknown <- progress("COMPLETED.", 500L)
+stopifnot(isTRUE(done$elbo_converged), done$iterations == 200L,
+          identical(cap$elbo_converged, FALSE), cap$iterations == 150L,
+          is.na(unknown$elbo_converged), is.na(unknown$iterations))
+
+# Exercise both methods explicitly on a machine with CmdStan installed.
 if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
-  fitted <- scLRcomm:::stan_fit(obj, chains = 2L, parallel_chains = 2L,
+  vi <- fit_communication(pairs, counts, cells, advi_iter = 1000L, advi_draws = 8L,
+                          chains = 1L, iter_sampling = 1L, posterior_draws = 3L,
+                          seed = 7012L, refresh = 0L)
+  stopifnot(identical(vi$config$method, "advi"), identical(vi$config$algorithm, "meanfield"),
+            vi$config$n_parameters == sum(expected), nrow(vi$draws) == 8L,
+            !any(endsWith(colnames(vi$draws), "__")), all(is.finite(vi$draws)),
+            all(c("mean", "median", "sd") %in% names(vi$parameter_summary)),
+            !any(c("rhat", "ess_bulk", "ess_tail") %in% names(vi$parameter_summary)),
+            all(c("elbo_converged", "iterations", "importance_ess", "max_weight") %in%
+                  names(vi$diagnostic_summary)),
+            length(vi$communication$draw_ids) == 3L,
+            nrow(vi$communication$theta) == p$K^2 * p$P)
+
+  fitted <- scLRcomm:::stan_fit(obj, method = "MCMC", chains = 2L, parallel_chains = 2L,
                                 threads_per_chain = 2L, iter_warmup = 5L,
                                 iter_sampling = 5L, seed = 7012L, refresh = 1L,
                                 max_treedepth = 2L)
@@ -66,6 +108,8 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
           names(expected)
   stopifnot(sum(free) == 1L + p$G * (p$K + p$H + 1L),
             fitted$config$n_parameters == sum(free),
+            identical(fitted$config$method, "mcmc"),
+            all(c("rhat", "ess_bulk", "ess_tail") %in% names(fitted$parameter_summary)),
             identical(fitted$config$parameter_counts, expected),
             any(grepl("Free parameters = 16", capture.output(print(fitted)), fixed = TRUE)),
             inherits(fitted, "scLRcomm"), identical(fitted$prep, obj$prep),

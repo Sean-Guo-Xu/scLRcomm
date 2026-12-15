@@ -5,13 +5,14 @@
 stan_fit(object, chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
          iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
          refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
-         kappa = 4)
+         kappa = 4, method = "advi", advi_iter = 10000L, advi_draws = 2000L)
 }
 \arguments{
 \item{object}{An object returned by the internal data preparation function.}
-\item{chains}{Number of independent chains.}
+\item{chains}{Number of independent MCMC chains.}
 \item{parallel_chains}{Maximum number of chains to run concurrently.}
-\item{threads_per_chain}{Number of threads available to each chain.}
+\item{threads_per_chain}{Number of threads available to the ADVI fit or each
+MCMC chain.}
 \item{iter_warmup, iter_sampling}{Warmup and retained iterations per chain. Zero
 warmup disables adaptation.}
 \item{seed}{Random seed for CmdStan.}
@@ -19,9 +20,15 @@ warmup disables adaptation.}
 \item{adapt_delta}{Target acceptance probability during adaptation.}
 \item{max_treedepth}{Maximum NUTS tree depth.}
 \item{kappa}{Fixed positive shape of the Gamma cell activity distribution.}
+\item{method}{Either \code{"advi"} for mean-field variational inference
+(default) or \code{"mcmc"} for NUTS sampling. Method names are case insensitive.}
+\item{advi_iter}{Maximum number of ADVI optimisation iterations.}
+\item{advi_draws}{Number of global draws retained from the ADVI approximation.}
 }
 \description{
 This internal fitting stage uses CmdStanR and a configured CmdStan toolchain.
+ADVI uses a relative objective tolerance of 0.01 and ignores MCMC controls.
+Set \code{method = "mcmc"} to run NUTS with the specified chain settings.
 It fits each unique target gene once, using gene-level priors and 48
 quadrature nodes per integration interval. The log Gamma means use an
 orthonormal basis of centred type contrasts. The group scale \eqn{s_\tau}
@@ -34,22 +41,27 @@ The gene log intercept has a normal prior with mean \eqn{\log(0.15)} and
 standard deviation 1.5. Each log precision has a normal prior with mean
 \eqn{\log(8)} and standard deviation 0.65. Each gene retains its own
 precision. Non-reference batch effects have independent normal priors
-with mean zero and standard deviation 0.5. The quadrature weights are
-computed once per chain for the
+with mean zero and standard deviation 0.5. The quadrature weights use the
 fixed shape stored in \code{config$kappa}.
 The executable is built in CmdStanR's writable Stan-file directory.
 }
 \value{
-The updated \code{scLRcomm} object. Its \code{draws} matrix stacks the retained
-draws chain by chain. \code{parameter_summary} is computed before flattening
-the chains and includes R-hat and effective sample sizes. \code{diagnostic_summary}
-has one row per chain with divergences, maximum tree-depth hits and E-BFMI.
-\code{config} records sampling settings, priors, CmdStan version and the Stan
+The updated \code{scLRcomm} object. For ADVI, the \code{draws} matrix contains
+\code{advi_draws} draws from the variational approximation.
+\code{parameter_summary} reports descriptive summaries and
+\code{diagnostic_summary} reports ELBO convergence and iterations, plus
+importance weight diagnostics when available. For MCMC, \code{draws} stacks
+the retained draws chain by chain. \code{parameter_summary} is computed before
+flattening the chains and includes R-hat and effective sample sizes.
+\code{diagnostic_summary} has one row per chain with divergences, maximum
+tree-depth hits and E-BFMI.
+
+\code{config} records the inference method, settings, priors, CmdStan version and the Stan
 source checksum. Its \code{parameter_counts} vector reports the free parameter
 counts for \code{s_tau}, \code{tau_std}, \code{xi}, \code{alpha},
 \code{log_phi} and \code{delta_free}. Their sum, \code{n_parameters}, excludes
 the transformed quantities \code{tau}, \code{log_lambda}, \code{delta} and the log
 posterior density. The returned object is self-contained for saving with \code{saveRDS}.
 }
-\seealso{\link{scLRcomm-class}}
+\seealso{\link{fit_communication}, \link{scLRcomm-class}}
 \keyword{internal}

@@ -11,7 +11,8 @@ fit_communication(pairs, counts, cell_info,
                   chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
                   iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                   refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
-                  posterior_draws = NULL, kappa = 4)
+                  posterior_draws = NULL, kappa = 4, method = "advi",
+                  advi_iter = 10000L, advi_draws = 2000L)
 }
 \arguments{
   \item{pairs}{Data frame with one row per distinct molecular pair and
@@ -28,9 +29,9 @@ fit_communication(pairs, counts, cell_info,
   integer at least as large as the corresponding column sum of \code{counts}.}
   \item{chains}{Number of MCMC chains.}
   \item{parallel_chains}{Maximum number of chains to run concurrently.}
-  \item{threads_per_chain}{Threads available to each chain during likelihood
-  evaluation. Four concurrent chains with eight threads per chain can use up
-  to 32 CPU threads.}
+  \item{threads_per_chain}{Threads available to the ADVI fit or to each MCMC
+  chain during likelihood evaluation. Four concurrent MCMC chains with eight
+  threads per chain can use up to 32 CPU threads.}
   \item{iter_warmup, iter_sampling}{Warmup and retained iterations per chain.
   Zero warmup disables adaptation.}
   \item{seed}{Random seed for the Stan fit and single-cell recovery.}
@@ -45,8 +46,26 @@ fit_communication(pairs, counts, cell_info,
   The default of 4 gives a within-type prior coefficient of variation of 0.5.
   A larger value shrinks cell activities more tightly toward their type mean.
   The NB2 precision is estimated separately for each gene.}
+  \item{method}{Inference method, either \code{"advi"} for mean-field
+  variational inference (default) or \code{"mcmc"} for NUTS sampling.
+  Method names are case insensitive.}
+  \item{advi_iter}{Maximum number of ADVI optimisation iterations.}
+  \item{advi_draws}{Number of global draws to retain from the fitted ADVI
+  approximation.}
 }
 \details{
+Set \code{method = "mcmc"} explicitly to run NUTS. ADVI ignores
+\code{chains}, \code{parallel_chains}, \code{iter_warmup}, \code{iter_sampling},
+\code{adapt_delta} and \code{max_treedepth}. MCMC ignores \code{advi_iter}
+and \code{advi_draws}. Both methods use the same model and recovery procedure.
+The maximum \code{posterior_draws} is \code{advi_draws} for ADVI and
+\code{chains * iter_sampling} for MCMC.
+
+ADVI is useful for screening. Convergence of its evidence lower bound (ELBO)
+does not guarantee accurate posterior intervals. Mean-field ADVI can
+underestimate uncertainty. For conclusions that depend on interval estimates,
+refit selected groups with MCMC and check the chain diagnostics.
+
 Pairs are matched to the row names of \code{counts}. A missing ligand or
 receptor skips that pair. All matched pairs are retained, even if a gene
 has only zero counts. If none match, fitting stops before Stan starts.
@@ -55,7 +74,7 @@ the input cells.
 
 The model counts each unique gene once, including a ligand or receptor
 shared by multiple pairs. Stan integrates the local activity over its
-Gamma distribution. After sampling, the algorithm recovers each cell's
+Gamma distribution. After fitting, the algorithm recovers each cell's
 gene activity conditional on its observed count and the corresponding global
 draw. All pairs sharing that gene use the same recovered state for that
 cell and draw.
@@ -77,9 +96,9 @@ gene's geometric mean across types is one. A group-specific scale controls
 the prior scales of all genes in that group. With one type its mean is
 fixed at one and there are no type contrasts.
 
-With \eqn{G} distinct genes and \eqn{H} observed batches, Stan samples
+With \eqn{G} distinct genes and \eqn{H} observed batches, the model has
 \eqn{1+G(K+H+1)} free parameters. The draws also include transformed
-quantities and the log posterior density.
+quantities. MCMC draws additionally include the log posterior density.
 Use \code{fit$config$n_parameters} for the number of free parameters
 and \code{fit$config$parameter_counts} for the counts by Stan block.
 
@@ -99,7 +118,17 @@ do not measure absolute molecular flux.
 An object of class \code{\link{scLRcomm-class}} with the prepared data in
 \code{prep}, the retained global \code{draws} matrix, Stan
 \code{parameter_summary} and \code{diagnostic_summary}, and the fitting
-settings in \code{config}. The \code{communication} element contains:
+settings in \code{config}. The field \code{config$method} records
+\code{"advi"} or \code{"mcmc"}.
+
+For ADVI, \code{diagnostic_summary} reports \code{elbo_converged} and
+\code{iterations}. Where available, \code{importance_ess} and \code{max_weight}
+summarise the concentration of importance weights. A low effective sample
+size relative to \code{advi_draws} or a large maximum normalised weight
+suggests checking the approximation. The summaries use unweighted draws.
+Only MCMC reports chain diagnostics, R-hat and chain effective sample sizes.
+
+The \code{communication} element contains the following fields.
 \describe{
   \item{\code{lambda}, \code{type_activity}}{Fitted Gamma means for each gene
   and type on the natural scale. Both fields contain the same summary.
@@ -125,7 +154,8 @@ settings in \code{config}. The \code{communication} element contains:
 }
 The summary tables report \code{mean}, \code{median}, \code{q025} and
 \code{q975}. The last two columns give the equal-tail 95 percent credible
-interval. The fitted object can be saved with \code{saveRDS()}.
+interval, based on the variational approximation for ADVI. The fitted
+object can be saved with \code{saveRDS()}.
 }
 \examples{
 # Synthetic counts and cell annotations
@@ -137,12 +167,16 @@ cell_info <- data.frame(cell_type = c("A", "B", "A", "B"),
                         libsize = c(100L, 200L, 250L, 175L),
                         row.names = colnames(counts))
 \dontrun{
-fit <- fit_communication(pairs, counts, cell_info,
-                         chains = 4L, parallel_chains = 4L, threads_per_chain = 8L)
+fit <- fit_communication(pairs, counts, cell_info)
 fit$diagnostic_summary
 head(fit$communication$lambda)
 head(fit$communication$theta)
 head(fit$communication$cell_endpoints)
+
+fit_mcmc <- fit_communication(pairs, counts, cell_info, method = "mcmc",
+                             chains = 4L, parallel_chains = 4L,
+                             threads_per_chain = 8L)
+fit_mcmc$diagnostic_summary
 }
 }
-\seealso{\link{scLRcomm-class}, \link{posterior_communication}}
+\seealso{\link{fit_communication_batch}, \link{scLRcomm-class}, \link{posterior_communication}}
