@@ -2,13 +2,13 @@
 \alias{fit_communication_batch}
 \title{Fit groups of ligand-receptor pairs on local CPU cores}
 \description{
-Runs \code{\link{fit_communication}} separately for each group in a pair
-table. Each available worker takes the next group and runs the fit and
-single-cell activity recovery before taking another group.
+Fits each group of ligand-receptor pairs independently on local workers.
+The default ADVI method schedules whole groups. MCMC schedules individual
+chains across groups.
 }
 \usage{
 fit_communication_batch(pairs, counts, cell_info,
-                        chains = 4L, parallel_chains = 1L, threads_per_chain = 1L,
+                        chains = 4L, parallel_chains = NULL, threads_per_chain = 1L,
                         iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                         refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
                         posterior_draws = NULL, cores = 2L, output = NULL,
@@ -31,16 +31,19 @@ fit_communication_batch(pairs, counts, cell_info,
   present they must agree. Each value must be a positive integer at least
   as large as the corresponding column sum of \code{counts}.}
   \item{chains}{Number of MCMC chains to run per group.}
-  \item{parallel_chains}{Maximum number of chains to run concurrently per
-  group. The default runs all chains successively on the group's worker.}
+  \item{parallel_chains}{Maximum simultaneous MCMC chains per group.
+  The default \code{NULL} allows up to
+  \code{min(chains, floor(cores / threads_per_chain))}. An explicit positive
+  integer limits concurrency within each group. Its effective limit,
+  \code{min(chains, parallel_chains)}, must fit the total CPU budget.}
   \item{threads_per_chain}{Number of CPU threads available to each ADVI fit
   or each MCMC chain.}
   \item{iter_warmup, iter_sampling}{Warmup and retained iterations per chain.}
   \item{seed}{Base seed for the fits and single-cell recovery. Group seeds
   are determined by the order in which groups first appear in \code{pairs},
   independently of which worker receives each group.}
-  \item{refresh}{How often CmdStan prints fitting progress. Zero suppresses
-  iteration updates.}
+  \item{refresh}{Interval between CmdStan progress updates. MCMC updates
+  identify the group and chain. Zero suppresses iteration updates.}
   \item{adapt_delta}{Target acceptance probability during adaptation.}
   \item{max_treedepth}{Maximum NUTS tree depth.}
   \item{posterior_draws}{Number of retained draws per group to use for
@@ -74,11 +77,18 @@ explicitly. ADVI can underestimate uncertainty, so consider checking important
 groups with MCMC. See \code{\link{fit_communication}} for method-specific
 controls and diagnostics.
 
-Each group reserves \code{threads_per_chain} cores for ADVI or
-\code{parallel_chains * threads_per_chain} cores for MCMC. With
-\code{cores = 32L} and the default settings, up to 32 groups run at once.
-For MCMC, four concurrent chains with two threads each allow up to four
-groups on 32 cores. A worker starts another group as soon as it finishes.
+At most \code{floor(cores / threads_per_chain)} workers can run concurrently.
+Each ADVI worker fits one group and recovers its cell activities before taking
+another group. With \code{cores = 32L} and the default settings, up to 32
+groups run at once.
+
+For MCMC, a free worker can take the next chain in input order from a group
+below its concurrency limit. With 24 groups, four chains per group, 32 cores
+and one thread per chain, the first eight groups start all four chains each.
+As soon as a worker finishes, it can start a chain for the ninth group.
+When all chains of a group finish, a worker combines the draws in chain ID
+order, computes diagnostics and recovers cell activities. Recovery uses the
+same worker pool. Only complete groups are written to \code{output}.
 
 Input checks follow \code{\link{fit_communication}}. Each group is fitted
 independently. The scale for gene-specific type contrasts is shared within
@@ -114,13 +124,9 @@ names(result)
 head(result[[1L]]$communication$lambda)
 head(result[[1L]]$communication$cell_endpoints)
 
-# Refit the first retained group using four concurrent MCMC chains.
-selected <- pairs
-if ("group" \%in\% names(pairs)) {
-  selected <- pairs[pairs$group == names(result)[1L], , drop = FALSE]
-}
-check <- fit_communication_batch(selected, counts, cell_info, cores = 4L,
-                                 method = "mcmc", parallel_chains = 4L)
+# Queue four MCMC chains per group across 32 local cores.
+check <- fit_communication_batch(pairs, counts, cell_info, cores = 32L,
+                                 method = "mcmc", chains = 4L)
 check[[1L]]$diagnostic_summary
 }
 }

@@ -121,17 +121,27 @@ stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_
   data <- make_stan_data(object$prep, kappa)
   stan_file <- system.file("stan", "communication.stan", package = "scLRcomm", mustWork = TRUE)
   model <- communication_stan_model(stan_file)
+  controls <- stan_run_controls(controls)
+  result <- if (controls$method == "advi") run_advi(model, data, controls) else run_mcmc(model, data, controls)
+  assemble_stan_fit(object, data, controls, result)
+}
+
+stan_run_controls <- function(controls) {
   controls$init <- 0.5
   controls$sig_figs <- 14L
   if (controls$method == "advi") {
     controls$algorithm <- "meanfield"
     controls$tol_rel_obj <- 0.01
-    result <- run_advi(model, data, controls)
   } else {
     controls$adapt_engaged <- controls$iter_warmup > 0L
     controls$algorithm <- "nuts"
-    result <- run_mcmc(model, data, controls)
   }
+  controls
+}
+
+# Compute diagnostics and summaries only after all chains are in chain-ID order.
+assemble_stan_fit <- function(object, data, controls, result) {
+  stan_file <- system.file("stan", "communication.stan", package = "scLRcomm", mustWork = TRUE)
   counts <- free_parameter_counts(object$prep)
   blocks <- sub("\\[.*$", "", posterior::variables(result$draws))
   sampled <- blocks[!blocks %in% c("lp__", "tau", "log_lambda", "delta")]
@@ -159,14 +169,48 @@ stan_fit <- function(object, chains = 4L, parallel_chains = chains, threads_per_
 }
 
 run_mcmc <- function(model, data, controls) {
+  path <- tempfile("scLRcomm-fit-")
+  if (!dir.create(path)) stop("Cannot create a temporary fit directory.", call. = FALSE)
+  on.exit(unlink(path, recursive = TRUE), add = TRUE)
+  files <- sample_mcmc_files(model, data, controls, seq_len(controls$chains), path)
+  read_stan_chains(files, controls$iter_sampling, controls$max_treedepth)
+}
+
+sample_mcmc_files <- function(model, data, controls, ids, path) {
   sampling <- controls
   sampling$method <- sampling$algorithm <- NULL
-  run <- do.call(model$sample, c(list(data = data, show_messages = TRUE, diagnostics = NULL), sampling))
+  sampling$chains <- length(ids)
+  sampling$parallel_chains <- min(sampling$chains, controls$parallel_chains)
+  sampling$chain_ids <- ids
+  # Each invocation owns a unique prefix, including auxiliary CmdStan files.
+  prefix <- paste0("draws-", ids[1L])
+  args <- c(list(data = data, show_messages = controls$refresh > 0L, diagnostics = NULL,
+                 output_dir = path, output_basename = prefix), sampling)
+  run <- tryCatch(do.call(model$sample, args), error = function(e) {
+    # CmdStanR on Windows can fail to read metadata with external grep after
+    # sampling. Only accept this run's completed CSVs, still validated below.
+    if (.Platform$OS.type != "windows" ||
+        !grepl("External command failed.*fread", conditionMessage(e))) stop(e)
+    files <- file.path(path, paste0(prefix, "-", ids, ".csv"))
+    if (!all(vapply(files, complete_chain_file, logical(1)))) stop(e)
+    files
+  })
+  if (is.character(run)) return(run)
   codes <- run$return_codes()
-  if (length(codes) != sampling$chains || anyNA(codes) || any(codes != 0L)) {
+  files <- run$output_files()
+  if (length(codes) != sampling$chains || anyNA(codes) || any(codes != 0L) ||
+      length(files) != sampling$chains || !all(file.exists(files))) {
     stop("Sampling did not complete for every chain. See the CmdStan console output.", call. = FALSE)
   }
-  read_stan_chains(run$output_files(), sampling$iter_sampling, sampling$max_treedepth)
+  files
+}
+
+complete_chain_file <- function(path) {
+  if (!file.exists(path)) return(FALSE)
+  con <- file(path, "rb")
+  on.exit(close(con))
+  seek(con, max(0, file.size(path) - 1024L))
+  grepl("seconds (Total)", rawToChar(readBin(con, "raw", 1024L)), fixed = TRUE)
 }
 
 run_advi <- function(model, data, controls) {

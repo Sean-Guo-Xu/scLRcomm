@@ -16,7 +16,7 @@ defaults <- formals(fit_communication_batch)
 stopifnot(all(names(formals(fit_communication)) %in% names(defaults)),
           identical(defaults$pairs, quote(expr = )),
           identical(defaults$output, NULL),
-          eval(defaults$parallel_chains) == 1L, eval(defaults$threads_per_chain) == 1L)
+          identical(defaults$parallel_chains, NULL), eval(defaults$threads_per_chain) == 1L)
 for (f in list(fit_communication, fit_communication_batch, scLRcomm:::stan_fit)) {
   args <- formals(f)
   stopifnot(identical(args$method, "advi"), args$advi_iter == 10000L, args$advi_draws == 2000L)
@@ -31,7 +31,11 @@ expect_error(fit_communication_batch(counts = counts, cell_info = cells), "pairs
 expect_error(fit_communication_batch(NULL, counts, cells), "pairs")
 for (n in list(0L, 1.5, NA_integer_)) {
   expect_error(fit_communication_batch(pairs, counts, cells, cores = n), "cores")
+  expect_error(fit_communication_batch(pairs, counts, cells, method = "mcmc",
+                                       parallel_chains = n), "parallel_chains")
 }
+expect_error(fit_communication_batch(pairs, counts, cells, method = "mcmc",
+                                     cores = 1L, threads_per_chain = 2L), "cores")
 expect_error(fit_communication_batch(pairs, counts, cells, method = "mcmc", cores = 2L,
                                      parallel_chains = 2L, threads_per_chain = 2L), "cores")
 expect_error(fit_communication_batch(pairs, counts, cells, cores = 1L,
@@ -105,6 +109,11 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
       if (startsWith(conditionMessage(m), "Saved group ")) {
         snapshot <- readRDS(path)
         stopifnot(identical(names(snapshot), intersect(names(serial), names(snapshot))))
+        # Never checkpoint individual chains or a group awaiting recovery.
+        for (group in names(snapshot)) {
+          stopifnot(identical(snapshot[[group]]$draws, serial[[group]]$draws),
+                    identical(snapshot[[group]]$communication, serial[[group]]$communication))
+        }
         saved_groups[[length(saved_groups) + 1L]] <<- names(snapshot)
       }
     })
@@ -129,6 +138,10 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
 
   used_seeds <- vapply(serial, function(x) x$config$seed, integer(1))
   stopifnot(used_seeds[1L] == settings$seed, !anyDuplicated(used_seeds))
+  # Explicitly cap each group at one chain while allowing two groups to run.
+  capped <- do.call(fit_communication_batch, c(list(pairs = pairs, cores = 2L,
+                                                   parallel_chains = 1L), settings))
+  stopifnot(identical(names(capped), names(serial)))
   screened <- do.call(fit_communication_batch, c(list(pairs = pairs, cores = 2L),
                                                  modifyList(settings, list(counts = reduced))))
   stopifnot(identical(names(screened), names(kept)), identical(screened$zeta$prep$genes, c("L1", "R2")),
@@ -144,6 +157,16 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
   depth <- cells$libsize
   for (group in names(serial)) {
     fit <- serial[[group]]
+    stopifnot(parallel_fit[[group]]$config$parallel_chains == 2L,
+              capped[[group]]$config$parallel_chains == 1L,
+              identical(fit$diagnostic_summary$chain, seq_len(settings$chains)))
+    for (other in list(parallel_fit[[group]], capped[[group]])) {
+      stopifnot(identical(fit$config$seed, other$config$seed),
+                identical(fit$draws, other$draws),
+                identical(fit$diagnostic_summary, other$diagnostic_summary),
+                identical(fit$parameter_summary, other$parameter_summary),
+                identical(fit$communication, other$communication))
+    }
     group_pairs <- pairs[pairs$group == group, c("ligand", "receptor")]
     stopifnot(inherits(fit, "scLRcomm"), identical(fit$prep$pairs$ligand, group_pairs$ligand),
               identical(fit$config$method, "mcmc"),
@@ -154,16 +177,17 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
               identical(fit$prep$pairs$receptor, group_pairs$receptor),
               all(fit$prep$size_factor == depth / median(depth)),
               fit$config$parallel_chains == 1L, fit$config$threads_per_chain == 1L,
-              nrow(fit$draws) == 10L, length(fit$communication$draw_ids) == 3L,
-              identical(fit$draws, parallel_fit[[group]]$draws),
-              identical(fit$communication, parallel_fit[[group]]$communication))
+              nrow(fit$draws) == 10L, length(fit$communication$draw_ids) == 3L)
   }
 
-  # Ungrouped inputs use the same fit, seed and library sizes as the first group.
+  # A single group can use both cores and still reproduce a direct sequential fit.
   ungrouped <- pairs[pairs$group == "zeta", c("ligand", "receptor")]
   single <- do.call(fit_communication_batch, c(list(pairs = ungrouped, cores = 2L), settings))
   direct <- do.call(fit_communication, c(list(pairs = ungrouped, parallel_chains = 1L), settings))
   stopifnot(identical(names(single), "group_1"),
+            single[[1L]]$config$parallel_chains == 2L,
+            identical(single[[1L]]$config$seed, direct$config$seed),
+            identical(single[[1L]]$diagnostic_summary, direct$diagnostic_summary),
             identical(single[[1L]]$draws, serial$zeta$draws),
             identical(single[[1L]]$communication, serial$zeta$communication),
             identical(single[[1L]]$draws, direct$draws),

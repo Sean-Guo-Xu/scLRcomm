@@ -1,5 +1,5 @@
 fit_communication_batch <- function(pairs, counts, cell_info,
-                                    chains = 4L, parallel_chains = 1L, threads_per_chain = 1L,
+                                    chains = 4L, parallel_chains = NULL, threads_per_chain = 1L,
                                     iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
                                     posterior_draws = NULL, cores = 2L, output = NULL,
@@ -13,14 +13,19 @@ fit_communication_batch <- function(pairs, counts, cell_info,
       cores < 1 || cores > .Machine$integer.max || cores != floor(cores)) {
     stop("cores must be a positive whole number.", call. = FALSE)
   }
-  controls <- communication_fit_controls(method, advi_iter, advi_draws, chains, parallel_chains,
+  controls <- communication_fit_controls(method, advi_iter, advi_draws, chains,
+                                          if (is.null(parallel_chains)) chains else parallel_chains,
                                           threads_per_chain, iter_warmup, iter_sampling, seed,
                                           refresh, adapt_delta, max_treedepth)
   check_posterior_draws(posterior_draws, controls$method, advi_draws, chains, iter_sampling)
-  parallel_fits <- if (controls$method == "advi") 1L else controls$parallel_chains
-  cores_per_group <- as.double(parallel_fits) * controls$threads_per_chain
-  if (cores_per_group > cores) {
-    stop("The number of threads for one group exceeds cores.", call. = FALSE)
+  slots <- as.integer(floor(cores / controls$threads_per_chain))
+  if (slots < 1L) stop("threads_per_chain exceeds cores.", call. = FALSE)
+  mcmc <- controls$method == "mcmc"
+  if (mcmc) {
+    if (!is.null(parallel_chains) && controls$parallel_chains > slots) {
+      stop("The requested parallel chains and threads exceed cores.", call. = FALSE)
+    }
+    controls$parallel_chains <- min(controls$parallel_chains, slots)
   }
   if (!is.null(output)) {
     if (!is.character(output) || length(output) != 1L || is.na(output) ||
@@ -50,12 +55,8 @@ fit_communication_batch <- function(pairs, counts, cell_info,
     list(group = group_names[i], pairs = p, counts = input$counts[genes, , drop = FALSE],
          seed = as.integer(group_seed))
   })
-  controls$posterior_draws <- posterior_draws
-  controls$kappa <- kappa
-  fit_job <- batch_group_runner(input$cell_info, controls)
-  workers <- min(length(jobs), floor(cores / cores_per_group))
-  message(sprintf("Fitting %d groups by %s with %d local worker(s).",
-                  length(jobs), toupper(controls$method), workers))
+  per_group <- if (mcmc) controls$parallel_chains else 1L
+  workers <- as.integer(min(slots, length(jobs) * as.double(per_group)))
   fits <- stats::setNames(vector("list", length(groups)), group_names)
   collect <- function(group, fit) {
     fits[[group]] <<- fit
@@ -67,12 +68,26 @@ fit_communication_batch <- function(pairs, counts, cell_info,
       message("Finished group ", group)
     }
   }
-  if (workers == 1L) {
-    for (job in jobs) collect(job$group, fit_job(job))
+  if (mcmc && workers > 1L) {
+    message(sprintf("Scheduling %d groups (%g MCMC chains) on %d workers, %d thread(s) per chain.",
+                    length(jobs), length(jobs) * as.double(controls$chains), workers,
+                    controls$threads_per_chain))
+    fit_batch_chains(jobs, input$cell_info, controls, workers, kappa, posterior_draws, collect)
   } else {
-    # Start larger groups early, then hand one job to each newly available worker.
-    schedule <- order(vapply(groups, nrow, integer(1)), decreasing = TRUE, method = "radix")
-    fit_groups_in_parallel(jobs[schedule], fit_job, workers, collect)
+    message(sprintf("Fitting %d groups by %s with %d local worker(s).",
+                    length(jobs), toupper(controls$method), workers))
+    controls$posterior_draws <- posterior_draws
+    controls$kappa <- kappa
+    fit_job <- batch_group_runner(input$cell_info, controls)
+    if (workers == 1L) {
+      for (job in jobs) collect(job$group, fit_job(job))
+    } else {
+      # ADVI optimises one approximation per group. Start larger groups first.
+      schedule <- order(vapply(groups, nrow, integer(1)), decreasing = TRUE, method = "radix")
+      cluster <- batch_cluster(workers, fit_job)
+      on.exit(parallel::stopCluster(cluster), add = TRUE)
+      dispatch_batch_groups(cluster, jobs[schedule], collect)
+    }
   }
   fits
 }
@@ -104,25 +119,37 @@ batch_group_runner <- function(cell_info, controls) {
   }
 }
 
-fit_groups_in_parallel <- function(jobs, fit_job, workers, collect) {
+batch_cluster <- function(workers, fit_job) {
+  force(fit_job)
   model <- communication_stan_model()
   shared <- list(stan_file = model$stan_file(), exe_file = model$exe_file(),
                  cmdstan_path = cmdstanr::cmdstan_path())
   cluster <- parallel::makePSOCKcluster(workers, outfile = "")
-  on.exit(parallel::stopCluster(cluster), add = TRUE)
+  ready <- FALSE
+  on.exit(if (!ready) parallel::stopCluster(cluster))
   # Resolve .libPaths in each worker so its live package search path is updated.
   parallel::clusterCall(cluster, ".libPaths", .libPaths())
-  parallel::clusterEvalQ(cluster, { loadNamespace("scLRcomm"); NULL })
+  parallel::clusterEvalQ(cluster, {
+    Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1",
+               MKL_NUM_THREADS = "1", VECLIB_MAXIMUM_THREADS = "1")
+    loadNamespace("scLRcomm")
+    NULL
+  })
   parallel::clusterCall(cluster, options, scLRcomm.batch_model = shared)
   parallel::clusterExport(cluster, "fit_job", envir = environment())
-  dispatch_batch_groups(cluster, jobs, collect)
+  ready <- TRUE
+  cluster
+}
+
+send_batch_job <- function(node, job, tag) {
+  task <- list(fun = "fit_job", args = list(job), return = TRUE, tag = tag)
+  parallel::sendData(node, list(type = "EXEC", data = task, tag = NULL))
 }
 
 # Receive each PSOCK result on the coordinator while the other groups keep running.
 dispatch_batch_groups <- function(cluster, jobs, collect) {
   submit <- function(node, index) {
-    task <- list(fun = "fit_job", args = list(jobs[[index]]), return = TRUE, tag = index)
-    parallel::sendData(cluster[[node]], list(type = "EXEC", data = task, tag = NULL))
+    send_batch_job(cluster[[node]], jobs[[index]], index)
   }
   active <- min(length(cluster), length(jobs))
   for (i in seq_len(active)) submit(i, i)

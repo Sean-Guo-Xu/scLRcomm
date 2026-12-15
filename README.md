@@ -74,13 +74,32 @@ activity <- fit_communication_batch(pairs = pairs, counts = counts,
                                     output = "activity.rds")
 ~~~
 
-Each worker calls `fit_communication` for one group at a time. With the
-default ADVI settings, 32 cores can fit up to 32 groups concurrently.
-Each group uses a budget of `threads_per_chain` cores for ADVI or
-`parallel_chains * threads_per_chain` for MCMC. Only the
-coordinator saves results. Each completed group updates the cumulative RDS
-for this run. Use a separate path when manually running unfinished groups.
-With output = NULL the function returns the list in memory.
+By default, each ADVI worker fits one group at a time. With 32 cores and
+one thread per fit, up to 32 groups can run concurrently.
+
+For MCMC, set the total CPU budget and the number of chains per group.
+
+~~~r
+activity_mcmc <- fit_communication_batch(
+  pairs, counts, cell_info, method = "mcmc", chains = 4L, cores = 32L
+)
+~~~
+
+With 24 groups, this queues 96 chains. The first eight groups start with
+four chains each. When a worker finishes a chain, it can start the next
+eligible chain immediately, even while other groups are still sampling.
+Once a group's chains finish, a worker combines them in chain ID order,
+computes diagnostics and recovers cell activities.
+
+The pool has up to `floor(cores / threads_per_chain)` workers. By default,
+each group can run as many of its chains as the pool allows. Set
+`parallel_chains` to cap concurrent chains per group. Set `refresh = 0L`
+to suppress iteration updates.
+
+Results follow input order. With `output = NULL`, the list stays in memory.
+With an output path, the coordinator updates the cumulative RDS as each
+group completes, including cell recovery. Use a separate path when manually
+running unfinished groups.
 
 ## Model and output
 
@@ -110,7 +129,8 @@ fits retain their original scoring method during posterior recovery.
 | Source | Responsibility |
 | --- | --- |
 | R/fit_communication.R | Public single-group entry point |
-| R/fit_communication_batch.R | Dynamic group scheduling and incremental saving |
+| R/fit_communication_batch.R | Batch setup, group scheduling and incremental saving |
+| R/batch_chains.R | MCMC chain scheduling and per-group recovery |
 | R/prepare_data.R | Input validation, pair matching, type contrasts and S3 objects |
 | R/stan_fit.R | Priors, quadrature, ADVI, NUTS and diagnostics |
 | inst/stan/communication.stan | Hierarchical Gamma means and marginal NB2 likelihood |
