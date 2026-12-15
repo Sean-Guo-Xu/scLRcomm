@@ -42,8 +42,9 @@ fit_communication_batch(pairs, counts, cell_info,
   \item{seed}{Base seed for the fits and single-cell recovery. Group seeds
   are determined by the order in which groups first appear in \code{pairs},
   independently of which worker receives each group.}
-  \item{refresh}{Interval between CmdStan progress updates. MCMC updates
-  identify the group and chain. Zero suppresses iteration updates.}
+  \item{refresh}{Interval between native CmdStanR progress updates. Zero
+  suppresses iteration updates. Parallel workers may each print \code{Chain 1}
+  because they run one chain per call.}
   \item{adapt_delta}{Target acceptance probability during adaptation.}
   \item{max_treedepth}{Maximum NUTS tree depth.}
   \item{posterior_draws}{Number of retained draws per group to use for

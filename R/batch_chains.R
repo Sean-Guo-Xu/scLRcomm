@@ -17,7 +17,7 @@ fit_batch_chains <- function(jobs, cell_info, controls, workers, kappa, posterio
 
   send <- function(node, i, chain, files = NULL) {
     job <- jobs[[i]]
-    task <- list(group = job$group, seed = job$seed, chain = chain, path = paths[i])
+    task <- list(seed = job$seed, chain = chain, path = paths[i])
     if (chain == 1L) {
       if (!dir.create(paths[i])) stop("Cannot prepare group ", job$group, call. = FALSE)
       object <- prepare_data(job$pairs, job$counts, cell_info)
@@ -94,43 +94,12 @@ batch_chain_runner <- function(controls, posterior_draws) {
     config <- controls
     config$seed <- task$seed
     if (task$chain == 0L) {
-      message("Combining chains for group ", task$group)
       result <- read_stan_chains(task$files, config$iter_sampling, config$max_treedepth)
       fit <- assemble_stan_fit(task$plan$object, task$plan$data, config, result)
       return(posterior_communication(fit, n_draws = posterior_draws, seed = config$seed))
     }
     if (is.null(model)) model <<- communication_stan_model()
-    prefix <- sprintf("[%s] Chain %d/%d", task$group, task$chain, config$chains)
-    message(prefix, " started")
-    file <- chain_console(prefix, config$refresh, sample_mcmc_files(
-      model, file.path(task$path, "data.json"), config, task$chain, task$path
-    ))
-    message(prefix, " finished")
-    file
+    # Leave the worker's console untouched. The chain ID still selects the Stan RNG stream.
+    sample_mcmc_files(model, file.path(task$path, "data.json"), config, task$chain, task$path)
   }
-}
-
-# A one-chain CmdStanR call prints "Chain 1" regardless of the actual ID.
-# Forward iteration lines and warnings to the console without creating log files.
-chain_console <- function(prefix, refresh, expr) {
-  emit <- function(line) {
-    line <- trimws(line)
-    if (!nzchar(line) || grepl("^(Running MCMC|Chain [0-9]+ finished|Total execution time|Mean chain execution time)", line)) {
-      return(invisible(NULL))
-    }
-    cat(paste0(prefix, " ", sub("^Chain [0-9]+ ", "", line), "\n"), file = stderr())
-  }
-  if (refresh > 0L) {
-    makeActiveBinding("progress_lines", function(lines) {
-      if (missing(lines)) return(character())
-      if (length(lines)) emit(lines[length(lines)])
-    }, environment())
-    con <- textConnection("progress_lines", "w", local = TRUE)
-    sink(con)
-    on.exit({ sink(); close(con) })
-  }
-  withCallingHandlers(expr, message = function(m) {
-    emit(conditionMessage(m))
-    invokeRestart("muffleMessage")
-  })
 }

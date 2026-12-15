@@ -93,8 +93,10 @@ computes diagnostics and recovers cell activities.
 
 The pool has up to `floor(cores / threads_per_chain)` workers. By default,
 each group can run as many of its chains as the pool allows. Set
-`parallel_chains` to cap concurrent chains per group. Set `refresh = 0L`
-to suppress iteration updates.
+`parallel_chains` to cap concurrent chains per group. Workers print CmdStanR
+output directly. Several workers may each display `Chain 1` because each
+call runs one chain. The sampler still uses distinct IDs within each group.
+Set `refresh = 0L` to suppress iteration updates.
 
 Results follow input order. With `output = NULL`, the list stays in memory.
 With an output path, the coordinator updates the cumulative RDS as each

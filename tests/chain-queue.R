@@ -52,20 +52,38 @@ for (stage in c("1 2", "1 0")) {
   stopifnot(identical(sort(bad$done), 2:3), grepl("Group g1", bad$error, fixed = TRUE))
 }
 
-# A dispatched task must never ask CmdStan to start a second layer of chains.
+# CmdStanR labels a one-chain process "Chain 1" even when its actual ID is 3.
+# Keep the sampler's output untouched and pass the correct ID and group seed.
 config <- list(method = "mcmc", algorithm = "nuts", chains = 4L, parallel_chains = 4L,
-               threads_per_chain = 2L, seed = 19L, refresh = 0L)
+               threads_per_chain = 2L, seed = 7L)
 mock <- list(sample = function(data, chain_ids, chains, parallel_chains, seed,
-                                threads_per_chain, output_dir, output_basename, ...) {
+                                threads_per_chain, output_dir, output_basename,
+                                refresh, show_messages, ...) {
   stopifnot(identical(chains, 1L), identical(parallel_chains, 1L), identical(chain_ids, 3L),
-            identical(seed, 19L), identical(threads_per_chain, 2L))
+            identical(seed, 19L), identical(threads_per_chain, 2L), identical(refresh, interval),
+            identical(show_messages, interval > 0L), sink.number() == depth)
+  if (show_messages) cat("Chain 1 Iteration: 100 / 1500\n")
+  message("Chain 1 sampler message")
   csv <- file.path(output_dir, paste0(output_basename, "-", chain_ids, ".csv"))
   writeLines("lp__,energy__,treedepth__,divergent__", csv)
   list(output_files = function() csv, return_codes = function() 0L)
 })
 work <- tempfile("test-queue-")
 stopifnot(dir.create(work))
-csv <- scLRcomm:::sample_mcmc_files(mock, "data.json", config, 3L, work)
+task <- list(path = work, group = "g7", chain = 3L, seed = 19L)
+for (interval in c(0L, 100L)) {
+  config$refresh <- interval
+  runner <- scLRcomm:::batch_chain_runner(config, NULL)
+  environment(runner)$model <- mock
+  messages <- capture.output({
+    output <- capture.output({
+      depth <- sink.number()
+      csv <- runner(task)
+    })
+  }, type = "message")
+  expected <- if (interval > 0L) "Chain 1 Iteration: 100 / 1500" else character()
+  stopifnot(identical(output, expected), identical(messages, "Chain 1 sampler message"))
+}
 stopifnot(!scLRcomm:::complete_chain_file(csv))
 cat("# 1.0 seconds (Total)\n", file = csv, append = TRUE)
 stopifnot(scLRcomm:::complete_chain_file(csv))
