@@ -39,19 +39,13 @@ mcmc_fit_row <- function(fit, group) {
   )
 }
 
-# Read keys directly from the returned list, including labels containing "/".
-mcmc_convergence <- function(fits) {
-  rows <- lapply(names(fits), function(key) mcmc_fit_row(fits[[key]], key))
-  out <- do.call(rbind, rows)
-  if (!is.null(out)) {
-    rownames(out) <- out$group
-    return(out)
-  }
-  data.frame(group = character(), pairs = character(),
-             n_cells = integer(), chains = integer(), iter_warmup = integer(), iter_sampling = integer(),
-             max_rhat = numeric(), max_rhat_parameter = character(),
-             min_ess_bulk = numeric(), min_ess_bulk_parameter = character(),
-             min_ess_tail = numeric(), min_ess_tail_parameter = character(),
-             num_divergent = integer(), num_max_treedepth = integer(), min_ebfmi = numeric(),
-             n_incomplete = integer())
+advi_fit_row <- function(fit, group) {
+  cfg <- fit$config
+  pairs <- fit$prep$pairs
+  d <- fit$diagnostic_summary
+  data.frame(group = group, pairs = paste(pairs$ligand, "->", pairs$receptor, collapse = " | "),
+             n_cells = fit$prep$N, advi_iter = cfg$advi_iter, advi_draws = cfg$advi_draws,
+             elbo_converged = d$elbo_converged, iterations = d$iterations,
+             importance_ess = d$importance_ess, max_weight = d$max_weight,
+             stringsAsFactors = FALSE)
 }

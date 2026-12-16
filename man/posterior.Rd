@@ -3,7 +3,8 @@
 \title{Recover communication potentials from a fitted model}
 \description{
 Summarises matched global and conditional single-cell draws from the joint
-ligand-receptor fit. This is the posterior stage of \code{\link{fit_communication}}.
+ligand-receptor fit. This internal stage runs before
+\code{\link{fit_communication}} returns activity summaries and diagnostics.
 }
 \usage{
 posterior_communication(object, n_draws = NULL, seed = 20261126L)
@@ -49,9 +50,10 @@ particular, version 0.0.17 used sample averages across the recovered cells.
 Refit from counts to estimate the type-specific Gamma means.
 }
 \value{
-The same fitted object with the posterior summary tables, draw indices and
-recovery seed attached in \code{communication}. See
-\code{\link{fit_communication}} for the structure of each table.
+The internal fitted object with posterior summary tables, draw indices
+and recovery seed attached in \code{communication}. Public results expose
+the activity tables under \code{result$activity[[id]]} and omit the draws
+and draw indices. See \code{\link{fit_communication}} for the table descriptions.
 }
 \seealso{\link{fit_communication}, \link{stan_fit}}
 \keyword{internal}

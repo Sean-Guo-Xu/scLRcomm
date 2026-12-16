@@ -90,19 +90,25 @@ stopifnot(isTRUE(done$elbo_converged), done$iterations == 200L,
 
 # Exercise both methods explicitly on a machine with CmdStan installed.
 if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
-  vi <- fit_communication(pairs, counts, libsize, celltype, batch, group = joint,
-                          advi_iter = 1000L, advi_draws = 8L,
-                          chains = 1L, iter_sampling = 1L, posterior_draws = 3L,
-                          seed = 7012L, refresh = 0L)[["joint"]]
-  stopifnot(identical(vi$config$method, "advi"), identical(vi$config$algorithm, "meanfield"),
-            vi$config$n_parameters == sum(expected), nrow(vi$draws) == 8L,
-            !any(endsWith(colnames(vi$draws), "__")), all(is.finite(vi$draws)),
+  result <- fit_communication(pairs, counts, libsize, celltype, batch, group = joint,
+                              advi_iter = 1000L, advi_draws = 8L,
+                              chains = 1L, iter_sampling = 1L, posterior_draws = 3L,
+                              seed = 7012L, refresh = 0L)
+  vi <- result$activity[["joint"]]
+  stopifnot(identical(names(result), c("activity", "diagnostics")),
+            identical(names(result$activity), "joint"),
+            identical(rownames(result$diagnostics), "joint"),
+            result$diagnostics$advi_draws == 8L, result$diagnostics$advi_iter == 1000L,
+            identical(vi$metadata$method, "advi"), identical(vi$metadata$genes, p$genes),
+            identical(vi$metadata$type_levels, p$type_levels),
+            identical(vi$metadata$batch_levels, p$batch_levels),
+            !any(c("draws", "draw_ids", "prep", "communication") %in% names(vi)),
+            !any(endsWith(vi$parameter_summary$variable, "__")),
             all(c("mean", "median", "sd") %in% names(vi$parameter_summary)),
             !any(c("rhat", "ess_bulk", "ess_tail") %in% names(vi$parameter_summary)),
             all(c("elbo_converged", "iterations", "importance_ess", "max_weight") %in%
-                  names(vi$diagnostic_summary)),
-            length(vi$communication$draw_ids) == 3L,
-            nrow(vi$communication$theta) == p$K^2 * p$P)
+                  names(result$diagnostics)),
+            nrow(vi$theta) == p$K^2 * p$P, nrow(vi$gene_activity) == p$N * p$G)
 
   fitted <- scLRcomm:::stan_fit(obj, method = "MCMC", chains = 2L, parallel_chains = 2L,
                                 threads_per_chain = 2L, iter_warmup = 5L,

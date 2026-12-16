@@ -8,7 +8,7 @@ stan_fit(object, chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
          kappa = 4, method = "advi", advi_iter = 10000L, advi_draws = 2000L)
 }
 \arguments{
-\item{object}{An object returned by the internal data preparation function.}
+\item{object}{One prepared \code{scLRcomm} object for a single fit.}
 \item{chains}{Number of independent MCMC chains.}
 \item{parallel_chains}{Maximum number of chains to run concurrently.}
 \item{threads_per_chain}{Number of threads available to the ADVI fit or each
@@ -61,7 +61,8 @@ source checksum. Its \code{parameter_counts} vector reports the free parameter
 counts for \code{s_tau}, \code{tau_std}, \code{xi}, \code{alpha},
 \code{log_phi} and \code{delta_free}. Their sum, \code{n_parameters}, excludes
 the transformed quantities \code{tau}, \code{log_lambda}, \code{delta} and the log
-posterior density. The returned object is self-contained for saving with \code{saveRDS}.
+posterior density. The public function \code{\link{fit_communication}} uses
+this internal object for recovery and returns only summaries and metadata.
 }
 \seealso{\link{fit_communication}, \link{scLRcomm-class}}
 \keyword{internal}

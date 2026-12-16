@@ -116,8 +116,7 @@ type_contrasts <- function(types) {
   sweep(basis, 2L, sqrt(colSums(basis^2)), "/")
 }
 
-# Both entry points use the same jobs. Serial callers can process each job
-# immediately, while the worker pool receives only its group's genes.
+# Each job uses all cells and only the genes present in its pair group.
 prepare_data <- function(pairs, counts, libsize, celltype, batch = NULL, group = NULL,
                          seed = 1L, FUN = prepare_job) {
   groups <- batch_pair_groups(pairs, group)

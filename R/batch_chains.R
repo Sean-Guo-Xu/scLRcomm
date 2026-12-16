@@ -25,6 +25,7 @@ fit_batch_chains <- function(jobs, controls, workers, kappa, posterior_draws, co
       cmdstanr::write_stan_json(data, file.path(paths[i], "data.json"))
       plans[[i]] <<- list(object = object, data = data[c("G", "K", "Q", "grainsize", "kappa")])
     } else if (chain == 0L) {
+      task$group <- job$group
       task$plan <- plans[[i]]
       task$files <- files
       plans[i] <<- list(NULL)
@@ -96,7 +97,8 @@ batch_chain_runner <- function(controls, posterior_draws) {
     if (task$chain == 0L) {
       result <- read_stan_chains(task$files, config$iter_sampling, config$max_treedepth)
       fit <- assemble_stan_fit(task$plan$object, task$plan$data, config, result)
-      return(posterior_communication(fit, n_draws = posterior_draws, seed = config$seed))
+      fit <- posterior_communication(fit, n_draws = posterior_draws, seed = config$seed)
+      return(compact_fit(fit, task$group))
     }
     if (is.null(model)) model <<- communication_stan_model()
     # Leave the worker's console untouched. The chain ID still selects the Stan RNG stream.

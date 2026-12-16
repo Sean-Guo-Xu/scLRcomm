@@ -3,9 +3,10 @@
 \alias{print.scLRcomm}
 \title{Ligand-receptor communication data and model fit}
 \description{
-An S3 list containing the indexed inputs for one ligand-receptor model.
-Both fitting functions return a named list of these objects, even for a
-single fit.
+An internal S3 list containing the indexed inputs and intermediate
+results for one ligand-receptor model. The public function
+\code{\link{fit_communication}} extracts activity summaries and diagnostics
+before discarding the full fit.
 Printing the object reports the numbers of cells, types, batches, genes,
 molecular pairs, connected components and directed cell-type combinations.
 For new fitted objects it also reports the number of free parameters,
@@ -43,7 +44,7 @@ contrast matrix \code{type_basis}, the
 indexed molecular \code{pairs} and the derived \code{cell_pairs} table of
 all ordered sender and receiver type combinations. The input column
 \code{sendor} is stored as \code{ligand}.
-After fitting, \code{draws} contains draws from the variational approximation
+After the internal fitting stage, \code{draws} contains draws from the variational approximation
 or MCMC chains. The fields \code{parameter_summary} and
 \code{diagnostic_summary} contain parameter summaries and method-specific
 diagnostics. The \code{config} element records the model and fitting settings,
@@ -51,4 +52,4 @@ including \code{config$method} (\code{"advi"} or \code{"mcmc"}).
 The fields \code{config$n_parameters} and \code{config$parameter_counts}
 give the number of free model parameters and its breakdown by parameter block.
 }
-\seealso{\link{fit_communication}, \link{fit_communication_batch}}
+\seealso{\link{fit_communication}}

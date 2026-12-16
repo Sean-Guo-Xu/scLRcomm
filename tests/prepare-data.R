@@ -73,42 +73,40 @@ stopifnot(identical(names(numeric_labels), c("007", "7")))
 single <- scLRcomm:::prepare_data(pairs, panel, libsize, celltype, group = rep(4L, 3))
 stopifnot(identical(names(single), "4"), identical(single[["4"]]$prep$y, p$y))
 
-for (f in list(fit_communication, fit_communication_batch)) {
-  args <- formals(f)
-  stopifnot(identical(names(args)[1:6], c("pairs", "counts", "libsize", "celltype", "batch", "group")),
-            identical(args$libsize, quote(expr = )), identical(args$celltype, quote(expr = )),
-            identical(args$batch, NULL), identical(args$group, NULL),
-            !any(c("cell_pairs", "min_cells", "cell_info", "pair_group") %in% names(args)))
-  expect_error(f(pairs, counts, celltype = celltype), "libsize")
-  expect_error(f(pairs, counts, libsize), "celltype")
-  expect_error(f(pairs, counts, NULL, celltype), "libsize")
-  expect_error(f(pairs, counts, libsize, NULL), "celltype")
+args <- formals(fit_communication)
+stopifnot(identical(names(args)[1:6], c("pairs", "counts", "libsize", "celltype", "batch", "group")),
+          identical(args$libsize, quote(expr = )), identical(args$celltype, quote(expr = )),
+          identical(args$batch, NULL), identical(args$group, NULL),
+          !any(c("cell_pairs", "min_cells", "cell_info", "pair_group") %in% names(args)))
+expect_error(fit_communication(pairs, counts, celltype = celltype), "libsize")
+expect_error(fit_communication(pairs, counts, libsize), "celltype")
+expect_error(fit_communication(pairs, counts, NULL, celltype), "libsize")
+expect_error(fit_communication(pairs, counts, libsize, NULL), "celltype")
 
-  # Two pairs, three cells. Even a length-one batch must not be recycled.
-  inputs <- list(pairs = pairs[1:2, ], counts = panel, libsize = libsize,
-                 celltype = celltype, batch = batch, group = group[1:2])
-  for (field in c("libsize", "celltype", "batch")) {
-    v <- inputs[[field]]
-    for (bad in list(v[0], v[1], v[-1], c(v, v[1]), matrix(v), as.list(v),
-                     setNames(v, c("a", "b", "unknown")), setNames(v, c("a", "b", "b")),
-                     setNames(v, c("a", "b", "")), replace(v, 1L, NA))) {
-      invalid <- inputs
-      invalid[[field]] <- bad
-      expect_error(do.call(f, invalid), field)
-    }
+# Two pairs, three cells. Even a length-one batch must not be recycled.
+inputs <- list(pairs = pairs[1:2, ], counts = panel, libsize = libsize,
+               celltype = celltype, batch = batch, group = group[1:2])
+for (field in c("libsize", "celltype", "batch")) {
+  v <- inputs[[field]]
+  for (bad in list(v[0], v[1], v[-1], c(v, v[1]), matrix(v), as.list(v),
+                   setNames(v, c("a", "b", "unknown")), setNames(v, c("a", "b", "b")),
+                   setNames(v, c("a", "b", "")), replace(v, 1L, NA))) {
+    invalid <- inputs
+    invalid[[field]] <- bad
+    expect_error(do.call(fit_communication, invalid), field)
   }
-  for (bad in list(integer(0), 8L, group, matrix(1:2), list(1, 2), c(1, NA_integer_),
-                   c(1, 1.5), c(1, Inf), rep(TRUE, 2L),
-                   c("A", NA), c("A", ""), c("A", " \t"), c("A", "\u3000"),
-                   factor(c("A", NA)), factor(c("A", " ")))) {
-    expect_error(f(pairs[1:2, ], panel, libsize, celltype, group = bad), "group")
-  }
-  expect_error(f(pairs, panel, libsize, c("A", "", "B")), "celltype")
-  expect_error(f(pairs, panel, libsize, celltype, batch = c("X", "Y", " ")), "batch")
-  for (bad in list(pairs[2:1], pairs[1], transform(pairs, group = 1L), as.matrix(pairs),
-                   setNames(pairs, c("ligand", "receptor")), setNames(pairs, c("sender", "receptor")))) {
-    expect_error(f(bad, panel, libsize, celltype), "pairs")
-  }
+}
+for (bad in list(integer(0), 8L, group, matrix(1:2), list(1, 2), c(1, NA_integer_),
+                 c(1, 1.5), c(1, Inf), rep(TRUE, 2L),
+                 c("A", NA), c("A", ""), c("A", " \t"), c("A", "\u3000"),
+                 factor(c("A", NA)), factor(c("A", " ")))) {
+  expect_error(fit_communication(pairs[1:2, ], panel, libsize, celltype, group = bad), "group")
+}
+expect_error(fit_communication(pairs, panel, libsize, c("A", "", "B")), "celltype")
+expect_error(fit_communication(pairs, panel, libsize, celltype, batch = c("X", "Y", " ")), "batch")
+for (bad in list(pairs[2:1], pairs[1], transform(pairs, group = 1L), as.matrix(pairs),
+                 setNames(pairs, c("ligand", "receptor")), setNames(pairs, c("sender", "receptor")))) {
+  expect_error(fit_communication(bad, panel, libsize, celltype), "pairs")
 }
 for (bad in list(0, -1, NA, Inf, 31.5, "30")) {
   expect_error(fit_communication(pairs, panel, replace(libsize, 1L, bad), celltype), "libsize")
