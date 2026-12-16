@@ -1,13 +1,10 @@
-fit_communication_batch <- function(pairs, counts, cell_info,
+fit_communication_batch <- function(pairs, counts, libsize, celltype, batch = NULL, group = NULL,
                                     chains = 4L, parallel_chains = NULL, threads_per_chain = 1L,
                                     iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                                     refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
                                     posterior_draws = NULL, cores = 2L, output = NULL,
                                     kappa = 4, method = "advi",
                                     advi_iter = 10000L, advi_draws = 2000L) {
-  if (missing(pairs)) {
-    stop("Supply pairs with ligand, receptor and optional group columns.", call. = FALSE)
-  }
   check_kappa(kappa)
   if (!is.numeric(cores) || length(cores) != 1L || !is.finite(cores) ||
       cores < 1 || cores > .Machine$integer.max || cores != floor(cores)) {
@@ -27,6 +24,11 @@ fit_communication_batch <- function(pairs, counts, cell_info,
     }
     controls$parallel_chains <- min(controls$parallel_chains, slots)
   }
+  jobs <- prepare_data(pairs, counts, libsize, celltype, batch, group,
+                       seed = controls$seed, FUN = identity)
+  labels <- names(jobs)
+  saved <- list()
+  csv <- NULL
   if (!is.null(output)) {
     if (!is.character(output) || length(output) != 1L || is.na(output) ||
         !nzchar(trimws(output)) || dir.exists(output) || grepl("[/\\\\]$", output)) {
@@ -38,82 +40,71 @@ fit_communication_batch <- function(pairs, counts, cell_info,
     if (!dir.exists(parent) || file.access(parent, 2L) != 0L) {
       stop("Cannot write to the output directory: ", parent, call. = FALSE)
     }
+    if (file.exists(output)) saved <- read_batch_results(output)
+    if (mcmc || any(vapply(saved, function(x) identical(x$config$method, "mcmc"), logical(1)))) {
+      csv <- paste0(sub("\\.rds$", "", output, ignore.case = TRUE), "_convergence.csv")
+      if (dir.exists(csv)) stop("The convergence CSV path is a directory: ", csv, call. = FALSE)
+    }
   }
 
-  groups <- batch_pair_groups(pairs)
-  original_names <- names(groups)
-  input <- prepare_count_input(counts, cell_info)
-  groups <- match_pair_groups(groups, rownames(input$counts))
-  group_names <- names(groups)
-  # Filtering out an earlier group must not change a later group's seed.
-  original_index <- match(group_names, original_names)
-  # Each job uses its own genes and the same user-supplied whole-RNA depths.
-  jobs <- lapply(seq_along(groups), function(i) {
-    p <- groups[[i]]
-    genes <- unique(c(p$ligand, p$receptor))
-    group_seed <- (as.double(controls$seed) + (original_index[i] - 1)) %% (.Machine$integer.max + 1.0)
-    list(group = group_names[i], pairs = p, counts = input$counts[genes, , drop = FALSE],
-         seed = as.integer(group_seed))
-  })
   per_group <- if (mcmc) controls$parallel_chains else 1L
   workers <- as.integer(min(slots, length(jobs) * as.double(per_group)))
-  fits <- stats::setNames(vector("list", length(groups)), group_names)
-  collect <- function(group, fit) {
-    fits[[group]] <<- fit
+  fits <- vector("list", length(jobs))
+  results <- function() {
+    current <- batch_results(fits, labels)
+    saved[names(current)] <- current
+    saved
+  }
+  collect <- function(i, fit) {
+    fits[[i]] <<- fit
     if (!is.null(output)) {
-      completed <- !vapply(fits, is.null, logical(1))
-      save_batch_results(fits[completed], output)
-      message("Saved group ", group, " (", sum(completed), "/", length(fits), ")")
+      save_batch_results(results(), output, csv)
+      completed <- sum(!vapply(fits, is.null, logical(1)))
+      message("Saved group ", labels[i], " (", completed, "/", length(fits), ")")
     } else {
-      message("Finished group ", group)
+      message("Finished group ", labels[i])
     }
   }
   if (mcmc && workers > 1L) {
     message(sprintf("Scheduling %d groups (%g MCMC chains) on %d workers, %d thread(s) per chain.",
                     length(jobs), length(jobs) * as.double(controls$chains), workers,
                     controls$threads_per_chain))
-    fit_batch_chains(jobs, input$cell_info, controls, workers, kappa, posterior_draws, collect)
+    fit_batch_chains(jobs, controls, workers, kappa, posterior_draws, collect)
   } else {
     message(sprintf("Fitting %d groups by %s with %d local worker(s).",
                     length(jobs), toupper(controls$method), workers))
-    controls$posterior_draws <- posterior_draws
     controls$kappa <- kappa
-    fit_job <- batch_group_runner(input$cell_info, controls)
+    fit_job <- batch_group_runner(controls, posterior_draws)
     if (workers == 1L) {
-      for (job in jobs) collect(job$group, fit_job(job))
+      for (i in seq_along(jobs)) collect(i, fit_job(jobs[[i]]))
     } else {
       # ADVI optimises one approximation per group. Start larger groups first.
-      schedule <- order(vapply(groups, nrow, integer(1)), decreasing = TRUE, method = "radix")
+      schedule <- order(vapply(jobs, function(job) length(job$counts), numeric(1)), decreasing = TRUE)
       cluster <- batch_cluster(workers, fit_job)
       on.exit(parallel::stopCluster(cluster), add = TRUE)
-      dispatch_batch_groups(cluster, jobs[schedule], collect)
+      dispatch_batch_groups(cluster, jobs[schedule], function(i, fit) collect(schedule[i], fit))
     }
   }
-  fits
+  results()
 }
 
-save_batch_results <- function(fits, output) {
-  pending <- tempfile(".scLRcomm-", tmpdir = dirname(output))
-  on.exit(unlink(pending), add = TRUE)
-  saveRDS(fits, pending)
-  if (!file.rename(pending, output)) stop("Cannot save batch RDS to ", output, call. = FALSE)
-}
-
-batch_pair_groups <- function(pairs) {
-  lr <- read_lr_pairs(pairs)
-  label <- if ("group" %in% names(pairs)) label_column(pairs, "group", "pairs") else rep("group_1", nrow(pairs))
-  split(lr, factor(label, levels = unique(label)))
+# Use input order even when jobs complete out of order.
+batch_results <- function(fits, labels) {
+  done <- !vapply(fits, is.null, logical(1))
+  stats::setNames(fits[done], labels[done])
 }
 
 # Export only these shared arguments to each worker, once per batch.
-batch_group_runner <- function(cell_info, controls) {
-  force(cell_info)
+batch_group_runner <- function(controls, posterior_draws) {
   force(controls)
+  force(posterior_draws)
   function(job) {
-    args <- c(list(pairs = job$pairs, counts = job$counts, cell_info = cell_info), controls)
-    args$seed <- job$seed
+    controls$seed <- job$seed
     message("Fitting group ", job$group)
-    tryCatch(do.call(fit_communication, args), error = function(e) {
+    tryCatch({
+      object <- prepare_job(job)
+      fit_prepared(object, controls, posterior_draws)
+    }, error = function(e) {
       stop("Group ", job$group, ": ", conditionMessage(e), call. = FALSE)
     })
   }
@@ -160,7 +151,7 @@ dispatch_batch_groups <- function(cluster, jobs, collect) {
     if (next_job <= length(jobs)) submit(reply$node, next_job)
     result <- reply$value
     if (result$success) {
-      collect(jobs[[result$tag]]$group, result$value)
+      collect(result$tag, result$value)
     } else {
       errors <- c(errors, as.character(result$value))
     }

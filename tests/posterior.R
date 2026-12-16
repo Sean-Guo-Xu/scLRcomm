@@ -1,12 +1,14 @@
 library(scLRcomm)
 
 recover <- scLRcomm:::posterior_communication
-pairs <- data.frame(ligand = c("L1", "L1", "L2"), receptor = c("R1", "R2", "R1"))
+pairs <- data.frame(sendor = c("L1", "L1", "L2"), receptor = c("R1", "R2", "R1"))
 counts <- matrix(c(0L, 1L, 0L, 2L, 1L, 1L, 2L, 0L, 2L, 0L, 1L, 0L), ncol = 3L,
                  dimnames = list(c("L1", "L2", "R1", "R2"), c("c1", "c2", "c3")))
-info <- data.frame(cell_type = c("A", "A", "B"), batch = c("x", "y", "x"),
-                   library_size = c(25L, 36L, 40L), row.names = colnames(counts))
-obj <- scLRcomm:::prepare_data(pairs, counts, info)
+celltype <- c(c1 = "A", c2 = "A", c3 = "B")
+batch <- c("x", "y", "x")
+libsize <- c(25L, 36L, 40L)
+joint <- rep("joint", nrow(pairs))
+obj <- scLRcomm:::prepare_data(pairs, counts, libsize, celltype, batch, group = joint)[["joint"]]
 p <- obj$prep
 
 # Compatibility with version 0.0.16 and earlier. Constant type effects
@@ -46,7 +48,7 @@ for (entry in list(list(tab = out$type_effects, key = c("gene", "cell_type")),
 }
 directed <- out$cell_directions
 stopifnot(all(ifelse(directed$role == "L", directed$sender, directed$receiver) ==
-                info[directed$cell_id, "cell_type"]))
+                celltype[directed$cell_id]))
 
 summary_cols <- c("mean", "median", "q025", "q975")
 for (table in out[c("type_effects", "type_means", "theta", "cell_state", "cell_endpoints", "cell_directions")]) {
@@ -78,7 +80,7 @@ pooled$draws <- pooled$draws[, !grepl("^log_phi", colnames(pooled$draws)) |
 stopifnot(identical(recover(pooled, seed = 627L)$communication, out))
 theta <- out$theta
 for (j in seq_len(nrow(pairs))) {
-  edge <- theta[theta$ligand == pairs$ligand[j] & theta$receptor == pairs$receptor[j], ]
+  edge <- theta[theta$ligand == pairs$sendor[j] & theta$receptor == pairs$receptor[j], ]
   # Every ordered type pair occurs once, including both diagonal entries.
   stopifnot(all(table(factor(edge$sender, p$type_levels), factor(edge$receiver, p$type_levels)) == 1L))
 }
@@ -151,7 +153,7 @@ stopifnot(length(unique(partial$draw_ids)) == 3L, nrow(aa) == 1L,
 
 # With a single cell type, both partner-weighted averages reduce to self.
 one <- scLRcomm:::prepare_data(pairs[1L, , drop = FALSE], counts[, 1L, drop = FALSE],
-                              info[1L, , drop = FALSE])
+                              libsize[1L], celltype[1L], batch[1L])[["L1 -> R1"]]
 one$draws <- make_draws(one$prep, matrix(1, 1L, 2L, dimnames = list("A", c("L1", "R1"))), n = 1L)
 one$config <- list(chains = 1L, iter_sampling = 1L, kappa = 4)
 single <- recover(one, seed = 1L)$communication
@@ -201,7 +203,8 @@ stopifnot(identical(.Random.seed, rng), identical(post$cell_state, post$gene_act
           nrow(post$type_activity) == p$K * p$G, nrow(post$theta) == p$K^2 * p$P,
           any(abs(post$theta$mean - 1) > 1e-4))
 regrouped <- plain
-regrouped$prep <- scLRcomm:::prepare_data(pairs, counts, transform(info, cell_type = "C"))$prep
+regrouped$prep <- scLRcomm:::prepare_data(pairs, counts, libsize, rep("C", p$N), batch,
+                                          group = joint)[["joint"]]$prep
 one_type <- recover(regrouped, seed = 117L)$communication
 stopifnot(identical(one_type$gene_activity[summary_cols], post$gene_activity[summary_cols]),
           nrow(one_type$theta) == p$P)

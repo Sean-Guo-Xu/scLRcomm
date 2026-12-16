@@ -1,13 +1,13 @@
 library(scLRcomm)
 
 # Two shared endpoints, nonconstant matched draws and unequal cell counts.
-pairs <- data.frame(ligand = c("L1", "L1", "L2"), receptor = c("R1", "R2", "R1"))
+pairs <- data.frame(sendor = c("L1", "L1", "L2"), receptor = c("R1", "R2", "R1"))
 counts <- rbind(L1 = c(1L, 0L, 2L), L2 = c(0L, 1L, 1L),
                 R1 = c(2L, 0L, 1L), R2 = c(0L, 0L, 1L))
 colnames(counts) <- paste0("c", 1:3)
-cells <- data.frame(cell_type = c("A", "B", "A"), libsize = c(20L, 30L, 60L),
-                    batch = c("x", "y", "x"), row.names = colnames(counts))
-obj <- scLRcomm:::prepare_data(pairs, counts, cells)
+obj <- scLRcomm:::prepare_data(pairs, counts, libsize = c(20L, 30L, 60L),
+                               celltype = c("A", "B", "A"), batch = c("x", "y", "x"),
+                               group = rep("joint", nrow(pairs)))[["joint"]]
 p <- obj$prep
 n <- 12L
 trend <- seq(-0.7, 0.7, length.out = n)

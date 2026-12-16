@@ -1,12 +1,14 @@
 library(scLRcomm)
 
-pairs <- data.frame(ligand = c("L1", "L1"), receptor = c("R1", "R2"))
+pairs <- data.frame(sendor = c("L1", "L1"), receptor = c("R1", "R2"))
 counts <- rbind(L1 = c(1L, 0L, 2L, 1L), R1 = c(0L, 2L, 1L, 0L),
                 R2 = c(3L, 0L, 1L, 2L))
 colnames(counts) <- paste0("cell", seq_len(ncol(counts)))
-cells <- data.frame(cell_type = c("A", "B", "A", "B"), batch = c("X", "X", "Y", "Y"),
-                    library_size = c(10L, 20L, 30L, 40L), row.names = colnames(counts))
-obj <- scLRcomm:::prepare_data(pairs, counts, cells)
+celltype <- c("A", "B", "A", "B")
+batch <- c("X", "X", "Y", "Y")
+libsize <- c(10L, 20L, 30L, 40L)
+joint <- rep("joint", nrow(pairs))
+obj <- scLRcomm:::prepare_data(pairs, counts, libsize, celltype, batch, group = joint)[["joint"]]
 p <- obj$prep
 d <- scLRcomm:::make_stan_data(p)
 
@@ -15,15 +17,16 @@ stopifnot(d$N == 4L, d$G == 3L, d$K == 2L, d$H == 2L, p$C == 1L,
           identical(p$genes, rownames(counts)), all(d$y == t(counts)),
           identical(p$role, c("L", "R", "R")),
           all(p$component == 1L), identical(d$batch_id, p$batch),
-          p$reference_depth == 25, all(d$size_factor == cells$library_size / 25),
+          p$reference_depth == 25, all(d$size_factor == libsize / 25),
           identical(d$type_id, p$type), identical(d$type_basis, unname(p$type_basis)),
           d$s_tau_sd == 1, !any(c("role", "T_L", "T_R") %in% names(d)))
 
 expected <- c(s_tau = 1L, tau_std = 3L, xi = 3L, alpha = 3L, log_phi = 3L, delta_free = 3L)
-relabelled <- scLRcomm:::prepare_data(pairs, counts, transform(cells, cell_type = "A"))
+relabelled <- scLRcomm:::prepare_data(pairs, counts, libsize, rep("A", 4L), batch,
+                                      group = joint)[["joint"]]
 stopifnot(identical(scLRcomm:::free_parameter_counts(p), expected), sum(expected) == 16L,
           !identical(scLRcomm:::make_stan_data(relabelled$prep), d))
-one <- scLRcomm:::prepare_data(pairs, counts, transform(cells, cell_type = "A", batch = "X"))
+one <- scLRcomm:::prepare_data(pairs, counts, libsize, rep("A", 4L), group = joint)[["joint"]]
 stopifnot(identical(dim(one$prep$type_basis), c(1L, 0L)),
           identical(scLRcomm:::free_parameter_counts(one$prep),
                     c(s_tau = 1L, tau_std = 3L, xi = 0L, alpha = 3L, log_phi = 3L, delta_free = 0L)))
@@ -87,9 +90,10 @@ stopifnot(isTRUE(done$elbo_converged), done$iterations == 200L,
 
 # Exercise both methods explicitly on a machine with CmdStan installed.
 if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
-  vi <- fit_communication(pairs, counts, cells, advi_iter = 1000L, advi_draws = 8L,
+  vi <- fit_communication(pairs, counts, libsize, celltype, batch, group = joint,
+                          advi_iter = 1000L, advi_draws = 8L,
                           chains = 1L, iter_sampling = 1L, posterior_draws = 3L,
-                          seed = 7012L, refresh = 0L)
+                          seed = 7012L, refresh = 0L)[["joint"]]
   stopifnot(identical(vi$config$method, "advi"), identical(vi$config$algorithm, "meanfield"),
             vi$config$n_parameters == sum(expected), nrow(vi$draws) == 8L,
             !any(endsWith(colnames(vi$draws), "__")), all(is.finite(vi$draws)),

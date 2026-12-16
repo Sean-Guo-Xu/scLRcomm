@@ -1,5 +1,18 @@
-# Align the supplied whole-RNA depths to the count columns by cell ID.
-prepare_count_input <- function(counts, cell_info) {
+# Align each named vector independently. An unnamed vector follows count columns.
+cell_vector <- function(x, ids, field) {
+  if (missing(x) || is.null(x) || !is.atomic(x) || !is.null(dim(x)) || length(x) != length(ids)) {
+    stop(field, " must be a vector of length ncol(counts) (", length(ids), ").", call. = FALSE)
+  }
+  if (!is.null(names(x))) {
+    check_ids(names(x), paste(field, "names"))
+    index <- match(ids, names(x))
+    if (anyNA(index)) stop(field, " names must match colnames(counts).", call. = FALSE)
+    x <- unname(x[index])
+  }
+  x
+}
+
+prepare_count_input <- function(counts, libsize, celltype, batch = NULL) {
   if (!(is.matrix(counts) || inherits(counts, "Matrix")) || any(dim(counts) == 0L)) {
     stop("counts must be a nonempty gene-by-cell matrix.", call. = FALSE)
   }
@@ -8,33 +21,17 @@ prepare_count_input <- function(counts, cell_info) {
   check_ids(gene_ids, "counts row names (genes)")
   check_ids(cell_ids, "counts column names (cells)")
 
-  check_columns(cell_info, "cell_type", "cell_info")
-  cell_info <- as.data.frame(cell_info)
-  check_ids(rownames(cell_info), "cell_info row names")
-  if (!setequal(cell_ids, rownames(cell_info))) {
-    stop("Cell IDs differ. Missing from cell_info: ", toString(setdiff(cell_ids, rownames(cell_info))),
-         ". Missing from counts: ", toString(setdiff(rownames(cell_info), cell_ids)), call. = FALSE)
+  depth <- cell_vector(libsize, cell_ids, "libsize")
+  if (!is.numeric(depth) || any(!is.finite(depth)) || any(depth <= 0 | depth != floor(depth))) {
+    stop("libsize must contain positive, finite, whole UMI totals.", call. = FALSE)
   }
-  info <- cell_info[cell_ids, , drop = FALSE]
-  info$cell_type <- label_column(info, "cell_type", "cell_info")
-  info$batch <- if ("batch" %in% names(info)) label_column(info, "batch", "cell_info") else "1"
-  fields <- intersect(c("library_size", "libsize"), names(info))
-  if (!length(fields)) {
-    stop("Supply whole-RNA UMI totals before gene filtering in cell_info$library_size or cell_info$libsize.",
-         call. = FALSE)
+  type <- label_vector(cell_vector(celltype, cell_ids, "celltype"), "celltype")
+  if (is.null(batch)) {
+    batch <- rep("1", length(cell_ids))
+  } else {
+    batch <- label_vector(cell_vector(batch, cell_ids, "batch"), "batch")
   }
-  for (field in fields) {
-    depth <- info[[field]]
-    if (!is.numeric(depth) || !is.null(dim(depth)) || any(!is.finite(depth)) ||
-        any(depth <= 0 | depth != floor(depth))) {
-      stop("cell_info$", field, " must contain positive, finite, whole UMI totals.", call. = FALSE)
-    }
-  }
-  if (length(fields) == 2L && any(info$library_size != info$libsize)) {
-    stop("cell_info$library_size and cell_info$libsize disagree.", call. = FALSE)
-  }
-  info$library_size <- info[[fields[1L]]]
-  info$libsize <- NULL
+  cells <- data.frame(cell_id = cell_ids, type = type, batch = batch, nCount_RNA = as.numeric(depth))
 
   # Keep sparse matrices sparse. Canonical column storage also combines
   # duplicate coordinates in a triplet matrix before interpreting its counts.
@@ -48,16 +45,45 @@ prepare_count_input <- function(counts, cell_info) {
     panel_totals <- as.numeric(colSums(counts))
   }
   # Column sums are a consistency check only, even for an unfiltered matrix.
-  if (any(info$library_size < panel_totals)) {
-    stop("Supplied library_size must be at least as large as each count column sum.", call. = FALSE)
+  if (any(depth < panel_totals)) {
+    stop("Supplied libsize must be at least as large as each count column sum.", call. = FALSE)
   }
-  list(counts = counts, cell_info = info)
+  list(counts = counts, cells = cells)
+}
+
+# Assign IDs before matching genes so that missing endpoints never shift the
+# grouping vector. Each pair is its own fit unless a group is supplied.
+batch_pair_groups <- function(pairs, group = NULL) {
+  lr <- read_lr_pairs(pairs)
+  if (is.null(group)) {
+    # Numeric row positions can change on a partial rerun.
+    labels <- attr(pairs, "row.names")
+    if (!is.character(labels)) labels <- paste(lr$sendor, "->", lr$receptor)
+    check_ids(labels, "Pair names")
+  } else {
+    if (!is.atomic(group) || !is.null(dim(group)) || length(group) != nrow(lr)) {
+      stop("group must be a vector of length nrow(pairs) (", nrow(lr), ").", call. = FALSE)
+    }
+    if (is.factor(group) || is.character(group)) {
+      labels <- as.character(group)
+      if (anyNA(labels) || any(!nzchar(trimws(labels, whitespace = "[\\h\\v]")))) {
+        stop("group labels must be nonmissing and nonblank.", call. = FALSE)
+      }
+    } else {
+      if (!is.numeric(group) || any(!is.finite(group)) || any(group != floor(group)) ||
+          any(abs(group) > .Machine$integer.max)) {
+        stop("group must be a factor, a character vector or a vector of finite integer IDs.", call. = FALSE)
+      }
+      labels <- as.character(as.integer(group))
+    }
+  }
+  split(lr, factor(labels, levels = unique(labels)))
 }
 
 # Expression filtering belongs to the caller. Match only by gene name.
 match_pair_groups <- function(groups, genes) {
   kept <- lapply(groups, function(pairs) {
-    ok <- pairs$ligand %in% genes & pairs$receptor %in% genes
+    ok <- pairs$sendor %in% genes & pairs$receptor %in% genes
     pairs[ok, , drop = FALSE]
   })
   sizes <- vapply(kept, nrow, integer(1))
@@ -66,7 +92,7 @@ match_pair_groups <- function(groups, genes) {
     stop("No complete ligand-receptor pairs match the row names of counts.", call. = FALSE)
   }
   for (i in seq_along(kept)) {
-    dual_role <- intersect(kept[[i]]$ligand, kept[[i]]$receptor)
+    dual_role <- intersect(kept[[i]]$sendor, kept[[i]]$receptor)
     if (length(dual_role)) {
       prefix <- if (is.null(names(kept))) "" else paste0("Group ", names(kept)[i], ": ")
       stop(prefix, "Genes used as both ligand and receptor: ", toString(dual_role), call. = FALSE)
@@ -90,21 +116,38 @@ type_contrasts <- function(types) {
   sweep(basis, 2L, sqrt(colSums(basis^2)), "/")
 }
 
-# Construct the package's S3 object. The fitting stage can add draws and
-# summaries to the same object while retaining the original model inputs.
-prepare_data <- function(pairs, counts, cell_info) {
-  pairs <- read_lr_pairs(pairs)
-  input <- prepare_count_input(counts, cell_info)
-  pairs <- match_pair_groups(list(pairs), rownames(input$counts))[[1L]]
-  genes <- unique(c(pairs$ligand, pairs$receptor))
-  info <- input$cell_info
-  cell_ids <- colnames(input$counts)
-  type <- info$cell_type
-  batch <- info$batch
+# Both entry points use the same jobs. Serial callers can process each job
+# immediately, while the worker pool receives only its group's genes.
+prepare_data <- function(pairs, counts, libsize, celltype, batch = NULL, group = NULL,
+                         seed = 1L, FUN = prepare_job) {
+  groups <- batch_pair_groups(pairs, group)
+  input <- prepare_count_input(counts, libsize, celltype, batch)
+  original_names <- names(groups)
+  groups <- match_pair_groups(groups, rownames(input$counts))
+  index <- match(names(groups), original_names)
+  results <- lapply(seq_along(groups), function(i) {
+    p <- groups[[i]]
+    genes <- unique(c(p$sendor, p$receptor))
+    job <- list(group = names(groups)[i], pairs = p, cells = input$cells,
+                counts = input$counts[genes, , drop = FALSE],
+                seed = group_seed(seed, index[i]))
+    FUN(job)
+  })
+  stats::setNames(results, names(groups))
+}
+
+# Counts already contain exactly one row per distinct gene, in model order.
+prepare_job <- function(job) {
+  pairs <- job$pairs
+  cells <- job$cells
+  names(pairs)[1L] <- "ligand"
+  genes <- rownames(job$counts)
+  type <- cells$type
+  batch <- cells$batch
   types <- sort(unique(type), method = "radix")
   batches <- sort(unique(batch), method = "radix")
-  depth <- info$library_size
-  y <- t(as.matrix(input$counts[genes, , drop = FALSE]))
+  depth <- cells$nCount_RNA
+  y <- t(as.matrix(job$counts))
   if (any(y > .Machine$integer.max)) stop("A target gene count exceeds Stan's integer range.", call. = FALSE)
   storage.mode(y) <- "integer"
 
@@ -113,9 +156,6 @@ prepare_data <- function(pairs, counts, cell_info) {
   component <- pair_components(pairs, length(genes))
   pi <- stats::setNames(rep(1 / length(types), length(types)), types)
   reference_depth <- stats::median(depth)
-  cells <- data.frame(cell_id = cell_ids, type = type, batch = batch, nCount_RNA = as.numeric(depth))
-  extra <- setdiff(names(info), c("cell_type", "library_size", names(cells)))
-  cells[extra] <- info[extra]
 
   prep <- list(y = y, size_factor = as.numeric(depth / reference_depth),
                type = match(type, types), batch = match(batch, batches),
@@ -154,27 +194,23 @@ check_ids <- function(ids, what) {
   }
 }
 
-check_columns <- function(x, required, what) {
-  if (!is.data.frame(x) || anyDuplicated(names(x)) || !all(required %in% names(x))) {
-    stop(what, " must be a data frame with unique column names including ", toString(required), ".", call. = FALSE)
-  }
-}
-
-label_column <- function(x, field, what) {
-  v <- x[[field]]
-  if (!is.atomic(v) || !is.null(dim(v))) {
-    stop(what, "$", field, " must be a vector of labels.", call. = FALSE)
+label_vector <- function(v, field) {
+  if (is.null(v) || !is.atomic(v) || !is.null(dim(v))) {
+    stop(field, " must be a vector of labels.", call. = FALSE)
   }
   label <- trimws(as.character(v))
-  bad <- which(is.na(v) | !nzchar(label))
-  if (length(bad)) stop(what, "$", field, " has missing or blank labels in row(s) ", toString(bad), ".", call. = FALSE)
+  bad <- is.na(v) | is.na(label) | !nzchar(label)
+  if (is.numeric(v)) bad <- bad | !is.finite(v)
+  if (any(bad)) stop(field, " has missing or invalid labels at position ", which(bad)[1L], ".", call. = FALSE)
   label
 }
 
 read_lr_pairs <- function(pairs) {
-  check_columns(pairs, c("ligand", "receptor"), "pairs")
-  pairs <- data.frame(ligand = label_column(pairs, "ligand", "pairs"),
-                      receptor = label_column(pairs, "receptor", "pairs"))
+  if (missing(pairs) || !is.data.frame(pairs) || !identical(names(pairs), c("sendor", "receptor"))) {
+    stop("pairs must be a data frame with exactly two columns in order: sendor, receptor.", call. = FALSE)
+  }
+  pairs <- data.frame(sendor = label_vector(pairs$sendor, "pairs$sendor"),
+                      receptor = label_vector(pairs$receptor, "pairs$receptor"))
   if (!nrow(pairs) || anyDuplicated(pairs)) stop("Supply at least one pair and remove duplicate ligand-receptor rows.", call. = FALSE)
   pairs
 }

@@ -1,7 +1,7 @@
 # Unlike ADVI, MCMC has independent chains that can move between local workers.
 # Prepare each active group once. Only the worker combining its chains needs
 # the prepared object, while all the samplers read the same immutable JSON.
-fit_batch_chains <- function(jobs, cell_info, controls, workers, kappa, posterior_draws, collect) {
+fit_batch_chains <- function(jobs, controls, workers, kappa, posterior_draws, collect) {
   controls <- stan_run_controls(controls)
   root <- tempfile("scLRcomm-chains-")
   if (!dir.create(root)) stop("Cannot create a temporary batch directory.", call. = FALSE)
@@ -20,7 +20,7 @@ fit_batch_chains <- function(jobs, cell_info, controls, workers, kappa, posterio
     task <- list(seed = job$seed, chain = chain, path = paths[i])
     if (chain == 1L) {
       if (!dir.create(paths[i])) stop("Cannot prepare group ", job$group, call. = FALSE)
-      object <- prepare_data(job$pairs, job$counts, cell_info)
+      object <- prepare_job(job)
       data <- make_stan_data(object$prep, kappa)
       cmdstanr::write_stan_json(data, file.path(paths[i], "data.json"))
       plans[[i]] <<- list(object = object, data = data[c("G", "K", "Q", "grainsize", "kappa")])
@@ -34,7 +34,7 @@ fit_batch_chains <- function(jobs, cell_info, controls, workers, kappa, posterio
   receive <- function() parallel::recvOneData(cluster)
   finish <- function(i, fit) {
     unlink(paths[i], recursive = TRUE)
-    collect(groups[i], fit)
+    collect(i, fit)
   }
   dispatch_chain_queue(groups, controls$chains, controls$parallel_chains, workers,
                        send, receive, finish)

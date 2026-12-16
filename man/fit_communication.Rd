@@ -1,13 +1,13 @@
 \name{fit_communication}
 \alias{fit_communication}
-\title{Fit a ligand-receptor model and recover communication potentials}
+\title{Fit ligand-receptor pairs individually or in groups}
 \description{
-Fits a joint hierarchical model to raw single-cell counts with CmdStanR.
-Returns posterior summaries for directed cell-type communication and the
-relative ligand or receptor activity of individual cells.
+Fits hierarchical models to raw single-cell counts with CmdStanR. Each
+fit uses all cells and returns posterior summaries for directed cell-type
+communication and the relative activity of individual cells.
 }
 \usage{
-fit_communication(pairs, counts, cell_info,
+fit_communication(pairs, counts, libsize, celltype, batch = NULL, group = NULL,
                   chains = 4L, parallel_chains = chains, threads_per_chain = 1L,
                   iter_warmup = 1000L, iter_sampling = 500L, seed = 20261124L,
                   refresh = 100L, adapt_delta = 0.9, max_treedepth = 12L,
@@ -15,18 +15,23 @@ fit_communication(pairs, counts, cell_info,
                   advi_iter = 10000L, advi_draws = 2000L)
 }
 \arguments{
-  \item{pairs}{Data frame with one row per distinct molecular pair and
-  columns \code{ligand} and \code{receptor}. Each gene can be reused across
-  pairs in the same molecular role.}
+  \item{pairs}{Data frame of distinct pairs with exactly two columns named
+  \code{sendor} (ligand) and \code{receptor}, in that order. Each gene can
+  occur in multiple pairs in the same role. Results use \code{ligand} for
+  the gene supplied in \code{sendor}.}
   \item{counts}{Dense or sparse gene-by-cell matrix of nonnegative, whole
   UMI counts. Gene names and cell IDs must be unique. Apply any desired
   gene filtering before calling this function.}
-  \item{cell_info}{Data frame with cell IDs as row names and a
-  \code{cell_type} column. Optional \code{batch} labels default to one batch.
-  Supply each cell's whole-RNA UMI total before gene filtering in
-  \code{libsize} or \code{library_size}. This is required for every matrix.
-  If both columns are present they must agree. Each value must be a positive
-  integer at least as large as the corresponding column sum of \code{counts}.}
+  \item{libsize}{Required vector of whole-RNA UMI totals before gene
+  filtering. Each value must be a positive integer at least as large as
+  the corresponding column sum of \code{counts}.}
+  \item{celltype}{Required vector of cell type labels.}
+  \item{batch}{Optional vector of technical batch labels. The default
+  \code{NULL} assigns all cells to one batch.}
+  \item{group}{Optional integer-valued vector, factor or character vector
+  of length \code{nrow(pairs)}. IDs follow the original row order of
+  \code{pairs}. Vector names are ignored. Pairs with the same ID are
+  fitted jointly. The default \code{NULL} fits each pair independently.}
   \item{chains}{Number of MCMC chains.}
   \item{parallel_chains}{Maximum number of chains to run concurrently.}
   \item{threads_per_chain}{Threads available to the ADVI fit or to each MCMC
@@ -54,6 +59,17 @@ fit_communication(pairs, counts, cell_info,
   approximation.}
 }
 \details{
+Each supplied cell vector (\code{libsize}, \code{celltype} or \code{batch})
+must have length \code{ncol(counts)}. Unnamed vectors follow column order.
+Each named cell vector must contain every cell ID exactly once and is
+reordered independently to match \code{colnames(counts)}.
+
+Each fit uses all supplied cells. The \code{batch} vector adjusts for
+technical effects within a fit. Use \code{group = rep("all", nrow(pairs))}
+for a joint fit of all matched pairs. The function processes fits
+sequentially. Use \code{\link{fit_communication_batch}} to run independent
+fits in parallel and optionally save each result as it finishes.
+
 Set \code{method = "mcmc"} explicitly to run NUTS. ADVI ignores
 \code{chains}, \code{parallel_chains}, \code{iter_warmup}, \code{iter_sampling},
 \code{adapt_delta} and \code{max_treedepth}. MCMC ignores \code{advi_iter}
@@ -68,16 +84,17 @@ refit selected groups with MCMC and check the chain diagnostics.
 
 Pairs are matched to the row names of \code{counts}. A missing ligand or
 receptor skips that pair. All matched pairs are retained, even if a gene
-has only zero counts. If none match, fitting stops before Stan starts.
-Each size factor is the supplied library size divided by the median across
-the input cells.
+has only zero counts. Empty groups are skipped. If no pairs match, fitting
+stops before Stan starts. Each size factor is the supplied library size
+divided by the median across all cells.
 
-The model counts each unique gene once, including a ligand or receptor
-shared by multiple pairs. Stan integrates the local activity over its
-Gamma distribution. After fitting, the algorithm recovers each cell's
-gene activity conditional on its observed count and the corresponding global
-draw. All pairs sharing that gene use the same recovered state for that
-cell and draw.
+Each fit counts each gene once. A gene may occur in different roles across
+fits but must have one role within each fit. Stan integrates the local
+activity over its Gamma distribution. After fitting, the algorithm recovers
+each cell's gene activity conditional on its observed count and the
+corresponding global draw. All pairs sharing that gene within a fit use
+the same recovered state for that cell and draw. Separate fits estimate
+their parameters independently.
 
 For gene \eqn{g} in a cell of type \eqn{t} and batch \eqn{h}, the Gamma
 prior uses the shape-rate convention. Its mean is \eqn{\lambda_{t,g}}.
@@ -92,8 +109,8 @@ For integration Stan uses the change of variable
 With \eqn{K} observed cell types the log means are
 \eqn{\log \lambda_{t,g}=\tau_g(T\xi_g)_t}. The fixed matrix \eqn{T} has
 \eqn{K-1} orthonormal columns orthogonal to the constant vector, so each
-gene's geometric mean across types is one. A group-specific scale controls
-the prior scales of all genes in that group. With one type its mean is
+gene's geometric mean across types is one. A shared scale controls
+the prior scales of all genes in the fit. With one type its mean is
 fixed at one and there are no type contrasts.
 
 With \eqn{G} distinct genes and \eqn{H} observed batches, the model has
@@ -115,7 +132,15 @@ and the fitted receptor mean in receiver type \eqn{j} to compute
 do not measure absolute molecular flux.
 }
 \value{
-An object of class \code{\link{scLRcomm-class}} with the prepared data in
+A flat named list of \code{\link{scLRcomm-class}} objects, even for one fit.
+With \code{group = NULL}, each matched pair gives one entry in input order.
+Custom character row names of \code{pairs} supply the fit names. For
+automatic row numbers the names come from the two genes, for example
+\code{L1 -> R1}. With \code{group} supplied, retained groups are named by ID
+in order of first appearance in \code{pairs}. Character IDs such as
+\code{"007"} and \code{"7"} stay distinct.
+
+Each object contains the prepared data in
 \code{prep}, the retained global \code{draws} matrix, Stan
 \code{parameter_summary} and \code{diagnostic_summary}, and the fitting
 settings in \code{config}. The field \code{config$method} records
@@ -159,24 +184,29 @@ object can be saved with \code{saveRDS()}.
 }
 \examples{
 # Synthetic counts and cell annotations
-pairs <- data.frame(ligand = "L1", receptor = "R1")
+pairs <- data.frame(sendor = c("L1", "L1"), receptor = c("R1", "R2"))
 counts <- matrix(c(2L, 0L, 8L, 0L, 3L, 7L, 1L, 1L, 8L, 0L, 2L, 8L),
-                 nrow = 3L, dimnames = list(c("L1", "R1", "other"),
+                 nrow = 3L, dimnames = list(c("L1", "R1", "R2"),
                                             paste0("cell", 1:4)))
-cell_info <- data.frame(cell_type = c("A", "B", "A", "B"),
-                        libsize = c(100L, 200L, 250L, 175L),
-                        row.names = colnames(counts))
+libsize <- c(100L, 200L, 250L, 175L)
+celltype <- c("A", "B", "A", "B")
 \dontrun{
-fit <- fit_communication(pairs, counts, cell_info)
+fits <- fit_communication(pairs, counts, libsize, celltype)
+names(fits)  # "L1 -> R1" "L1 -> R2"
+fit <- fits[["L1 -> R1"]]
 fit$diagnostic_summary
 head(fit$communication$lambda)
 head(fit$communication$theta)
 head(fit$communication$cell_endpoints)
 
-fit_mcmc <- fit_communication(pairs, counts, cell_info, method = "mcmc",
-                             chains = 4L, parallel_chains = 4L,
-                             threads_per_chain = 8L)
-fit_mcmc$diagnostic_summary
+group <- c(1L, 1L)
+by_group <- fit_communication(pairs, counts, libsize, celltype, group = group)
+by_group[["1"]]$communication$theta
+
+fit_mcmc <- fit_communication(pairs, counts, libsize, celltype, group = group,
+                             method = "mcmc", chains = 4L,
+                             parallel_chains = 4L, threads_per_chain = 8L)
+fit_mcmc[["1"]]$diagnostic_summary
 }
 }
 \seealso{\link{fit_communication_batch}, \link{scLRcomm-class}, \link{posterior_communication}}
