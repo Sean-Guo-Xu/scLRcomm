@@ -1,13 +1,15 @@
 # Priors for log mu = log(size_factor) + delta + alpha + log(Z).
 gene_priors <- list(alpha_loc = log(0.15), alpha_sd = 1.5,
-                    log_phi_loc = log(8), log_phi_sd = 0.65, delta_sd = 0.5)
-hierarchy_priors <- list(s_tau_sd = 1)
+                    log_phi_loc = log(8), log_phi_sd = 0.65)
+# Within a batch, genes share a mean shift and have fixed conditional SD 0.5.
+hierarchy_priors <- list(s_tau_sd = 1, mu_delta_sd = 0.3, delta_sd = 0.5)
 
 # log_lambda, tau and the full batch effects are deterministic quantities.
 free_parameter_counts <- function(prep) {
   g <- prep$G
+  b <- prep$H - 1L
   c(s_tau = 1L, tau_std = g, xi = (prep$K - 1L) * g,
-    alpha = g, log_phi = g, delta_free = (prep$H - 1L) * g)
+    alpha = g, log_phi = g, mu_delta = b, z_delta = b * g)
 }
 
 gauss_legendre_01 <- function(n) {
@@ -36,7 +38,7 @@ make_stan_data <- function(prep, kappa = 4) {
                batch_id = prep$batch, type_id = prep$type, type_basis = unname(basis),
                Q = length(rule$nodes), grainsize = 1L, kappa = as.numeric(kappa))
   priors <- gene_priors
-  for (field in c("alpha_loc", "alpha_sd", "delta_sd")) {
+  for (field in c("alpha_loc", "alpha_sd")) {
     priors[[field]] <- rep.int(priors[[field]], prep$G)
   }
   c(data, rule, priors, hierarchy_priors)

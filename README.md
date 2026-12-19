@@ -1,7 +1,7 @@
 # scLRcomm
 
 scLRcomm infers relative ligand and receptor activity from single-cell raw UMI
-counts. In version 0.0.28, `fit_communication()` handles one pair, many
+counts. In version 0.0.30, `fit_communication()` handles one pair, many
 independent pairs and joint fits. Each fit uses all cells. Use `group` to
 share estimates for common genes within a fit and `cores` to control how
 much work can run in parallel on one node.
@@ -103,6 +103,31 @@ the approximation can understate uncertainty. A large `max_weight` or small
 `importance_ess` relative to the draw count can flag a poor approximation.
 Refit priority groups with MCMC and check chain diagnostics before relying
 on interval estimates.
+
+## Interpret technical batch effects
+
+The first label in sorted `metadata$batch_levels` is the reference. In the
+example above, X has a log effect of zero. For Y, the three distinct genes
+in `pathway_1` (L1, R1 and R2) jointly inform one mean shift `mu_delta[1]`.
+Each gene has a single batch effect that applies to every cell type.
+Other groups estimate their own batch parameters. A single batch or
+`batch = NULL` adds no free batch parameters.
+
+~~~r
+fit <- fit_mcmc$activity[["pathway_1"]]
+fit$metadata$batch_levels  # "X" "Y"
+fit$metadata$genes
+subset(fit$parameter_summary,
+       variable %in% c("mu_delta[1]", "delta[2,1]", "delta[2,2]", "delta[2,3]"))
+~~~
+
+For batch `h > 1` and gene `g`, the count mean includes the multiplier
+`exp(delta[h,g])`. The log effect is
+`mu_delta[h-1] + 0.5 * z_delta[h-1,g]`. The shared mean has a normal prior
+with mean zero and SD 0.3. The gene deviations `z_delta` are independent
+standard normals. Given the shared mean, the prior variance of each log effect
+is fixed at 0.25. Including uncertainty in the mean gives a marginal prior
+variance of 0.34.
 
 ## Run fits in parallel
 

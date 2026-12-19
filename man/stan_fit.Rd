@@ -40,10 +40,27 @@ scales \eqn{\tau_{\mathrm{std},g}} give
 The gene log intercept has a normal prior with mean \eqn{\log(0.15)} and
 standard deviation 1.5. Each log precision has a normal prior with mean
 \eqn{\log(8)} and standard deviation 0.65. Each gene retains its own
-precision. Non-reference batch effects have independent normal priors
-with mean zero and standard deviation 0.5. The quadrature weights use the
-fixed shape stored in \code{config$kappa}.
+precision. The quadrature weights use the fixed shape stored in
+\code{config$kappa}.
 The executable is built in CmdStanR's writable Stan-file directory.
+}
+\details{
+For a gene \eqn{g}, the batch multiplier in the NB2 mean is
+\eqn{\exp(\delta_{h,g})} across all cell types. The first sorted batch
+is the reference, with \eqn{\delta_{1,g}=0}. Each remaining batch
+\eqn{h} has a mean \eqn{m_h} shared by all distinct genes within this fit.
+The non-centred parameterisation is
+\deqn{\delta_{h,g}=m_h+0.5 z_{h,g}.}
+The shared means have independent normal priors with mean zero and standard
+deviation 0.3. The \eqn{z_{h,g}} have independent standard normal priors.
+Conditional on \eqn{m_h}, the prior variance of each log effect is fixed at
+\eqn{0.5^2=0.25}. The marginal prior variance is \eqn{0.3^2+0.5^2=0.34}.
+Separate groups fit independent hierarchies.
+
+For \eqn{h>1}, the corresponding Stan parameters are
+\code{mu_delta[h-1]} and \code{z_delta[h-1,g]}.
+With \eqn{H} observed batches and \eqn{G} distinct genes, these contribute
+\eqn{(H-1)(G+1)} free parameters, including zero when \eqn{H=1}.
 }
 \value{
 The updated \code{scLRcomm} object. For ADVI, the \code{draws} matrix contains
@@ -59,7 +76,8 @@ tree-depth hits and E-BFMI.
 \code{config} records the inference method, settings, priors, CmdStan version and the Stan
 source checksum. Its \code{parameter_counts} vector reports the free parameter
 counts for \code{s_tau}, \code{tau_std}, \code{xi}, \code{alpha},
-\code{log_phi} and \code{delta_free}. Their sum, \code{n_parameters}, excludes
+\code{log_phi}, \code{mu_delta} and \code{z_delta}.
+Their sum, \code{n_parameters}, excludes
 the transformed quantities \code{tau}, \code{log_lambda}, \code{delta} and the log
 posterior density. The public function \code{\link{fit_communication}} uses
 this internal object for recovery and returns only summaries and metadata.

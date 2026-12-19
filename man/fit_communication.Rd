@@ -71,9 +71,18 @@ must have length \code{ncol(counts)}. Unnamed vectors follow column order.
 Each named cell vector must contain every cell ID exactly once and is
 reordered independently to match \code{colnames(counts)}.
 
-Each fit uses all supplied cells. The \code{batch} vector adjusts for
-technical effects within a fit. Use \code{group = rep("all", nrow(pairs))}
+Each fit uses all supplied cells. Use \code{group = rep("all", nrow(pairs))}
 for a joint fit of all matched pairs.
+
+\strong{Technical batches.} The first label in sorted
+\code{metadata$batch_levels} is the reference, with log effect zero.
+For each other batch \eqn{h}, all distinct genes in the same fit share
+a mean log shift \code{mu_delta[h-1]}. The conditional prior standard
+deviation around that mean is fixed at 0.5. Each gene's log effect
+\code{delta[h,g]} applies to all cell types. Separate groups estimate these
+parameters independently.
+With \code{batch = NULL} or one observed batch there are no free batch
+parameters. See \code{\link{stan_fit}} for the priors.
 
 Set \code{method = "mcmc"} explicitly to run NUTS. ADVI ignores
 \code{chains}, \code{parallel_chains}, \code{iter_warmup}, \code{iter_sampling},
@@ -145,7 +154,8 @@ the prior scales of all genes in the fit. With one type its mean is
 fixed at one and there are no type contrasts.
 
 With \eqn{G} distinct genes and \eqn{H} observed batches, the model has
-\eqn{1+G(K+H+1)} free parameters. The parameter summary
+\eqn{1+G(K+2)+(H-1)(G+1)} free parameters. The final term counts the
+batch parameters and is independent of the number of cell types. The parameter summary
 also includes transformed quantities such as \code{log_lambda}.
 
 If both shape and conditional NB2 precision were free, exchanging them would

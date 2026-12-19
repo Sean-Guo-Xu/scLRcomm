@@ -101,7 +101,8 @@ data {
   real<lower=0> kappa;
   real log_phi_loc;
   real<lower=0> log_phi_sd;
-  vector<lower=0>[G] delta_sd;
+  real<lower=0> mu_delta_sd;
+  real<lower=0> delta_sd;
   real<lower=0> s_tau_sd;
 }
 
@@ -117,7 +118,8 @@ transformed data {
   if (kappa <= 0 || is_inf(kappa) || is_inf(8 / kappa)) reject("Invalid fixed kappa");
   rule = state_rule(log(kappa), nodes, log(weights));
   if (min(alpha_sd) <= 0 || log_phi_sd <= 0 || s_tau_sd <= 0
-      || min(delta_sd) <= 0) reject("Prior scales must be strictly positive");
+      || mu_delta_sd <= 0 || delta_sd <= 0)
+    reject("Prior scales must be strictly positive");
 }
 
 parameters {
@@ -126,7 +128,9 @@ parameters {
   matrix[K - 1, G] xi;
   vector[G] alpha;
   vector[G] log_phi;
-  matrix[H - 1, G] delta_free;
+  // One shared mean per non-reference batch. Gene deviations apply to all types.
+  vector[H - 1] mu_delta;
+  matrix[H - 1, G] z_delta;
 }
 
 transformed parameters {
@@ -134,11 +138,11 @@ transformed parameters {
   // sum to zero, so each gene's lambda has geometric mean one across types.
   vector[G] tau = s_tau * tau_std;
   matrix[K, G] log_lambda = rep_matrix(0.0, K, G);
-  matrix[H, G] delta;
+  matrix[H, G] delta = rep_matrix(0.0, H, G);
   if (K > 1) log_lambda = diag_post_multiply(type_basis * xi, tau);
-  for (g in 1:G) {
-    delta[1, g] = 0;
-    if (H > 1) delta[2:H, g] = delta_free[, g];
+  // Batch 1 is the reference. Row b of the non-centred terms maps to batch b + 1.
+  if (H > 1) {
+    delta[2:H, ] = rep_matrix(mu_delta, G) + delta_sd * z_delta;
   }
 }
 
@@ -148,10 +152,13 @@ model {
   to_vector(xi) ~ std_normal();
   alpha ~ normal(alpha_loc, alpha_sd);
   log_phi ~ normal(log_phi_loc, log_phi_sd);
+  if (H > 1) {
+    mu_delta ~ normal(0, mu_delta_sd);
+    to_vector(z_delta) ~ std_normal();
+  }
 
   // Each unique gene contributes its counts once, including every zero.
   for (g in 1:G) {
-    if (H > 1) delta_free[, g] ~ normal(0, delta_sd[g]);
     if (abs(log_phi[g]) > 700) {
       target += negative_infinity();
     } else {
