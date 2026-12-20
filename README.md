@@ -1,7 +1,7 @@
 # scLRcomm
 
 scLRcomm infers relative ligand and receptor activity from single-cell raw UMI
-counts. In version 0.0.30, `fit_communication()` handles one pair, many
+counts. In version 0.0.31, `fit_communication()` handles one pair, many
 independent pairs and joint fits. Each fit uses all cells. Use `group` to
 share estimates for common genes within a fit and `cores` to control how
 much work can run in parallel on one node.
@@ -128,6 +128,20 @@ with mean zero and SD 0.3. The gene deviations `z_delta` are independent
 standard normals. Given the shared mean, the prior variance of each log effect
 is fixed at 0.25. Including uncertainty in the mean gives a marginal prior
 variance of 0.34.
+
+## Inspect NB2 precision
+
+Each fit estimates one mean log precision `mu_phi` across its distinct genes.
+For example, L1, R1 and R2 in `pathway_1` inform the same mean. Each gene
+retains its own NB2 precision. Separate groups estimate their means independently.
+The prior on `mu_phi` is normal with mean `log(8)` and SD 0.3. Given `mu_phi`,
+each `log_phi[g]` has a normal prior centred on it with fixed SD 0.65.
+
+~~~r
+fit <- fit_mcmc$activity[["pathway_1"]]
+fit$metadata$genes  # gene order for log_phi[g]
+subset(fit$parameter_summary, variable == "mu_phi" | startsWith(variable, "log_phi["))
+~~~
 
 ## Run fits in parallel
 

@@ -38,13 +38,18 @@ scales \eqn{\tau_{\mathrm{std},g}} give
 \eqn{\xi_g} have independent standard normal priors. The resulting
 \eqn{\log\lambda_{t,g}} values are stored as \code{log_lambda[t,g]}.
 The gene log intercept has a normal prior with mean \eqn{\log(0.15)} and
-standard deviation 1.5. Each log precision has a normal prior with mean
-\eqn{\log(8)} and standard deviation 0.65. Each gene retains its own
-precision. The quadrature weights use the fixed shape stored in
+standard deviation 1.5. The quadrature weights use the fixed shape stored in
 \code{config$kappa}.
 The executable is built in CmdStanR's writable Stan-file directory.
 }
 \details{
+Each fit estimates one shared mean log precision \code{mu_phi} with a
+normal prior of mean \eqn{\log(8)} and standard deviation 0.3. Conditional
+on this mean, the gene-specific NB2 log precisions \code{log_phi[g]}
+have independent normal priors with mean \code{mu_phi} and fixed
+standard deviation 0.65. The conditional variance is \eqn{0.65^2} and
+the marginal prior variance is \eqn{0.3^2 + 0.65^2 = 0.5125}.
+
 For a gene \eqn{g}, the batch multiplier in the NB2 mean is
 \eqn{\exp(\delta_{h,g})} across all cell types. The first sorted batch
 is the reference, with \eqn{\delta_{1,g}=0}. Each remaining batch
@@ -76,7 +81,7 @@ tree-depth hits and E-BFMI.
 \code{config} records the inference method, settings, priors, CmdStan version and the Stan
 source checksum. Its \code{parameter_counts} vector reports the free parameter
 counts for \code{s_tau}, \code{tau_std}, \code{xi}, \code{alpha},
-\code{log_phi}, \code{mu_delta} and \code{z_delta}.
+\code{mu_phi}, \code{log_phi}, \code{mu_delta} and \code{z_delta}.
 Their sum, \code{n_parameters}, excludes
 the transformed quantities \code{tau}, \code{log_lambda}, \code{delta} and the log
 posterior density. The public function \code{\link{fit_communication}} uses

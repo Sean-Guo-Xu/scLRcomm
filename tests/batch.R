@@ -110,7 +110,11 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
     tables <- c("theta", "lambda", "type_means", "cell_state", "gene_activity",
                 "cell_endpoints", "cell_directions", "parameter_summary")
     for (fit in x$activity) {
+      vars <- fit$parameter_summary$variable
+      gene_precisions <- sprintf("log_phi[%d]", seq_along(fit$metadata$genes))
       stopifnot(all(vapply(fit[tables], is.data.frame, logical(1))),
+                sum(vars == "mu_phi") == 1L,
+                setequal(vars[startsWith(vars, "log_phi[")], gene_precisions),
                 !any(c("prep", "draws", "draw_ids", "communication", "diagnostic_summary") %in% names(fit)),
                 identical(fit$metadata$method, method),
                 fit$metadata$reference_depth == median(libsize),

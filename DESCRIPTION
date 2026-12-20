@@ -1,15 +1,16 @@
 Package: scLRcomm
 Type: Package
 Title: Bayesian Ligand-Receptor Communication from Single-Cell Counts
-Version: 0.0.30
+Version: 0.0.31
 Authors@R: person("Xu", "Guo", email = "xu.guo@st-annes.ox.ac.uk",
     role = c("aut", "cre"))
 Description: Matches user-supplied ligand-receptor pairs to single-cell
     counts and fits a hierarchical communication model with CmdStan using
     mean-field variational inference or MCMC. Gamma-distributed
     cell activities have gene- and cell-type-specific means shared by jointly
-    fitted pairs with a common ligand or receptor. Batch effects are
-    partially pooled across genes within each joint fit. The model estimates
+    fitted pairs with a common ligand or receptor. Batch effects and log
+    negative binomial precisions are partially pooled across genes within
+    each joint fit. The model estimates
     directed cell-type communication potentials and recovers single-cell
     ligand and receptor states from the posterior.
 License: file LICENSE

@@ -99,7 +99,8 @@ data {
   vector[G] alpha_loc;
   vector<lower=0>[G] alpha_sd;
   real<lower=0> kappa;
-  real log_phi_loc;
+  real mu_phi_loc;
+  real<lower=0> mu_phi_sd;
   real<lower=0> log_phi_sd;
   real<lower=0> mu_delta_sd;
   real<lower=0> delta_sd;
@@ -117,7 +118,7 @@ transformed data {
     reject("Supply positive Gauss-Legendre weights and interior nodes on (0, 1)");
   if (kappa <= 0 || is_inf(kappa) || is_inf(8 / kappa)) reject("Invalid fixed kappa");
   rule = state_rule(log(kappa), nodes, log(weights));
-  if (min(alpha_sd) <= 0 || log_phi_sd <= 0 || s_tau_sd <= 0
+  if (min(alpha_sd) <= 0 || mu_phi_sd <= 0 || log_phi_sd <= 0 || s_tau_sd <= 0
       || mu_delta_sd <= 0 || delta_sd <= 0)
     reject("Prior scales must be strictly positive");
 }
@@ -127,6 +128,8 @@ parameters {
   vector<lower=0>[G] tau_std;
   matrix[K - 1, G] xi;
   vector[G] alpha;
+  // Distinct genes share a prior mean but retain their own NB2 precision.
+  real mu_phi;
   vector[G] log_phi;
   // One shared mean per non-reference batch. Gene deviations apply to all types.
   vector[H - 1] mu_delta;
@@ -151,7 +154,8 @@ model {
   tau_std ~ std_normal();
   to_vector(xi) ~ std_normal();
   alpha ~ normal(alpha_loc, alpha_sd);
-  log_phi ~ normal(log_phi_loc, log_phi_sd);
+  mu_phi ~ normal(mu_phi_loc, mu_phi_sd);
+  log_phi ~ normal(mu_phi, log_phi_sd);
   if (H > 1) {
     mu_delta ~ normal(0, mu_delta_sd);
     to_vector(z_delta) ~ std_normal();

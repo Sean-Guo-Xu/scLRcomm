@@ -146,6 +146,14 @@ gene-specific precision \eqn{\phi_g}. The first batch effect is zero.
 For integration Stan uses the change of variable
 \eqn{u_{cg}=Z_{cg}/\lambda_{t,g}}, whose conditional prior has unit mean.
 
+Within each fit, all distinct genes inform a shared mean log precision
+\eqn{\mu_\phi}. The priors are
+\deqn{\mu_\phi \sim \mathcal{N}(\log 8, 0.3^2), \qquad
+      \log\phi_g \mid \mu_\phi \sim \mathcal{N}(\mu_\phi, 0.65^2).}
+The conditional variance is fixed. In \code{parameter_summary},
+\code{mu_phi} is the shared mean and \code{log_phi[g]} is the log
+precision of gene \code{metadata$genes[g]}.
+
 With \eqn{K} observed cell types the log means are
 \eqn{\log \lambda_{t,g}=\tau_g(T\xi_g)_t}. The fixed matrix \eqn{T} has
 \eqn{K-1} orthonormal columns orthogonal to the constant vector, so each
@@ -154,7 +162,7 @@ the prior scales of all genes in the fit. With one type its mean is
 fixed at one and there are no type contrasts.
 
 With \eqn{G} distinct genes and \eqn{H} observed batches, the model has
-\eqn{1+G(K+2)+(H-1)(G+1)} free parameters. The final term counts the
+\eqn{2+G(K+2)+(H-1)(G+1)} free parameters. The final term counts the
 batch parameters and is independent of the number of cell types. The parameter summary
 also includes transformed quantities such as \code{log_lambda}.
 

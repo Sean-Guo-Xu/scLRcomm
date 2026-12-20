@@ -1,15 +1,15 @@
 # Priors for log mu = log(size_factor) + delta + alpha + log(Z).
-gene_priors <- list(alpha_loc = log(0.15), alpha_sd = 1.5,
-                    log_phi_loc = log(8), log_phi_sd = 0.65)
-# Within a batch, genes share a mean shift and have fixed conditional SD 0.5.
-hierarchy_priors <- list(s_tau_sd = 1, mu_delta_sd = 0.3, delta_sd = 0.5)
+gene_priors <- list(alpha_loc = log(0.15), alpha_sd = 1.5, log_phi_sd = 0.65)
+# One mean log precision per fit, and one mean shift per non-reference batch.
+hierarchy_priors <- list(s_tau_sd = 1, mu_phi_loc = log(8), mu_phi_sd = 0.3,
+                         mu_delta_sd = 0.3, delta_sd = 0.5)
 
 # log_lambda, tau and the full batch effects are deterministic quantities.
 free_parameter_counts <- function(prep) {
   g <- prep$G
   b <- prep$H - 1L
   c(s_tau = 1L, tau_std = g, xi = (prep$K - 1L) * g,
-    alpha = g, log_phi = g, mu_delta = b, z_delta = b * g)
+    alpha = g, mu_phi = 1L, log_phi = g, mu_delta = b, z_delta = b * g)
 }
 
 gauss_legendre_01 <- function(n) {

@@ -21,13 +21,13 @@ stopifnot(d$N == 4L, d$G == 3L, d$K == 2L, d$H == 2L, p$C == 1L,
           identical(d$type_id, p$type), identical(d$type_basis, unname(p$type_basis)),
           d$s_tau_sd == 1, !any(c("role", "T_L", "T_R") %in% names(d)))
 
-expected <- c(s_tau = 1L, tau_std = 3L, xi = 3L, alpha = 3L, log_phi = 3L,
-              mu_delta = 1L, z_delta = 3L)
+expected <- c(s_tau = 1L, tau_std = 3L, xi = 3L, alpha = 3L,
+              mu_phi = 1L, log_phi = 3L, mu_delta = 1L, z_delta = 3L)
 relabelled <- scLRcomm:::prepare_data(pairs, counts, libsize, rep("A", 4L), batch,
                                       group = joint)[["joint"]]
 # Changing the number of cell types leaves every batch parameter count unchanged.
 batch_blocks <- c("mu_delta", "z_delta")
-stopifnot(identical(scLRcomm:::free_parameter_counts(p), expected), sum(expected) == 17L,
+stopifnot(identical(scLRcomm:::free_parameter_counts(p), expected), sum(expected) == 18L,
           identical(scLRcomm:::free_parameter_counts(relabelled$prep)[batch_blocks],
                     expected[batch_blocks]),
           !identical(scLRcomm:::make_stan_data(relabelled$prep), d))
@@ -36,8 +36,8 @@ one <- scLRcomm:::prepare_data(pairs, counts, libsize, rep("A", 4L), batch = NUL
 stopifnot(identical(dim(one$prep$type_basis), c(1L, 0L)), one$prep$H == 1L,
           all(scLRcomm:::make_stan_data(one$prep)$batch_id == 1L),
           identical(scLRcomm:::free_parameter_counts(one$prep),
-                    c(s_tau = 1L, tau_std = 3L, xi = 0L, alpha = 3L, log_phi = 3L,
-                      mu_delta = 0L, z_delta = 0L)))
+                    c(s_tau = 1L, tau_std = 3L, xi = 0L, alpha = 3L,
+                      mu_phi = 1L, log_phi = 3L, mu_delta = 0L, z_delta = 0L)))
 
 # The first sorted batch is the reference. Each additional batch introduces
 # one shared mean and one standard-normal deviation per distinct gene.
@@ -53,13 +53,14 @@ for (k in c(2L, 3L, 7L, 31L)) {
   stopifnot(max(abs(colSums(basis))) < 1e-12,
             max(abs(crossprod(basis) - diag(k-1L))) < 1e-12)
 }
-stopifnot(sum(scLRcomm:::free_parameter_counts(list(G = 3L, K = 7L, H = 4L))) == 40L)
+stopifnot(sum(scLRcomm:::free_parameter_counts(list(G = 3L, K = 7L, H = 4L))) == 41L)
 
 gene_priors <- c(alpha_loc = log(0.15), alpha_sd = 1.5)
 for (field in names(gene_priors)) {
   stopifnot(isTRUE(all.equal(d[[field]], rep(unname(gene_priors[field]), d$G))))
 }
-stopifnot(d$log_phi_loc == log(8), d$log_phi_sd == 0.65, d$kappa == 4,
+stopifnot(identical(d$mu_phi_loc, log(8)), identical(d$mu_phi_sd, 0.3),
+          identical(d$log_phi_sd, 0.65), !"log_phi_loc" %in% names(d), d$kappa == 4,
           identical(d$mu_delta_sd, 0.3), identical(d$delta_sd, 0.5),
           !"sigma_delta_sd" %in% names(d),
           scLRcomm:::make_stan_data(p, kappa = 2.5)$kappa == 2.5,
@@ -110,11 +111,18 @@ stopifnot(isTRUE(done$elbo_converged), done$iterations == 200L,
 
 # Exercise both methods explicitly on a machine with CmdStan installed.
 if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
+  # Both methods retain one shared mean and one log precision per unique gene.
+  check_precision <- function(vars) {
+    actual <- vars[startsWith(vars, "mu_phi") | startsWith(vars, "log_phi")]
+    target <- c("mu_phi", sprintf("log_phi[%d]", seq_len(p$G)))
+    stopifnot(!anyDuplicated(actual), setequal(actual, target))
+  }
   result <- fit_communication(pairs, counts, libsize, celltype, batch, group = joint,
                               advi_iter = 1000L, advi_draws = 8L,
                               chains = 1L, iter_sampling = 1L, posterior_draws = 3L,
                               seed = 7012L, refresh = 0L)
   vi <- result$activity[["joint"]]
+  check_precision(vi$parameter_summary$variable)
   stopifnot(identical(names(result), c("activity", "diagnostics")),
             identical(names(result$activity), "joint"),
             identical(rownames(result$diagnostics), "joint"),
@@ -138,13 +146,15 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
                                 iter_sampling = 5L, seed = 7012L, refresh = 1L,
                                 max_treedepth = 2L)
   free <- sub("\\[.*$", "", colnames(fitted$draws)) %in% names(expected_three)
-  stopifnot(sum(free) == 21L,
+  check_precision(colnames(fitted$draws))
+  check_precision(fitted$parameter_summary$variable)
+  stopifnot(sum(free) == 22L,
             !any(startsWith(colnames(fitted$draws), "sigma_delta")),
             fitted$config$n_parameters == sum(free),
             identical(fitted$config$method, "mcmc"),
             all(c("rhat", "ess_bulk", "ess_tail") %in% names(fitted$parameter_summary)),
             identical(fitted$config$parameter_counts, expected_three),
-            any(grepl("Free parameters = 21", capture.output(print(fitted)), fixed = TRUE)),
+            any(grepl("Free parameters = 22", capture.output(print(fitted)), fixed = TRUE)),
             inherits(fitted, "scLRcomm"), identical(fitted$prep, three$prep),
             is.matrix(fitted$draws), nrow(fitted$draws) == 10L,
             all(c("log_lambda[2,1]", "z_delta[1,1]", "alpha[1]", "log_phi[3]") %in% colnames(fitted$draws)),
@@ -170,7 +180,8 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
   # Empty parameter blocks must also work in Stan when batch is omitted.
   no_batch <- scLRcomm:::stan_fit(one, method = "advi", advi_iter = 1000L,
                                   advi_draws = 8L, seed = 7012L, refresh = 0L)
-  stopifnot(no_batch$config$n_parameters == 10L,
+  check_precision(colnames(no_batch$draws))
+  stopifnot(no_batch$config$n_parameters == 11L,
             !any(grepl("^(mu|sigma|z)_delta", colnames(no_batch$draws))),
             all(no_batch$draws[, sprintf("delta[1,%d]", seq_len(p$G))] == 0))
 }
