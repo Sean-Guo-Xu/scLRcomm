@@ -1,7 +1,7 @@
 # scLRcomm
 
 scLRcomm infers relative ligand and receptor activity from single-cell raw UMI
-counts. In version 0.0.31, `fit_communication()` handles one pair, many
+counts. In version 0.0.32, `fit_communication()` handles one pair, many
 independent pairs and joint fits. Each fit uses all cells. Use `group` to
 share estimates for common genes within a fit and `cores` to control how
 much work can run in parallel on one node.

@@ -140,18 +140,25 @@ prepare_job <- function(job) {
   pairs <- job$pairs
   cells <- job$cells
   names(pairs)[1L] <- "ligand"
-  genes <- rownames(job$counts)
   type <- cells$type
   batch <- cells$batch
   types <- sort(unique(type), method = "radix")
   batches <- sort(unique(batch), method = "radix")
   depth <- cells$nCount_RNA
+  # A fresh PSOCK worker can receive an S4 matrix before its methods are loaded.
+  # Read the gene names from the same matrix that supplies Stan's gene columns.
+  if (isS4(job$counts)) loadNamespace("Matrix")
   y <- t(as.matrix(job$counts))
+  genes <- colnames(y)
+  check_ids(genes, "counts row names (genes)")
   if (any(y > .Machine$integer.max)) stop("A target gene count exceeds Stan's integer range.", call. = FALSE)
   storage.mode(y) <- "integer"
 
   pairs$ligand_idx <- match(pairs$ligand, genes)
   pairs$receptor_idx <- match(pairs$receptor, genes)
+  if (anyNA(pairs$ligand_idx) || anyNA(pairs$receptor_idx)) {
+    stop("Matched pair genes are missing from the group's count matrix.", call. = FALSE)
+  }
   component <- pair_components(pairs, length(genes))
   pi <- stats::setNames(rep(1 / length(types), length(types)), types)
   reference_depth <- stats::median(depth)

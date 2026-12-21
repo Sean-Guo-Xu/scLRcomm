@@ -39,6 +39,21 @@ stopifnot(identical(names(singleton), "L2 -> R1"), inherits(singleton[[1L]], "sc
 
 # Named cell inputs align independently. Group IDs always follow pair row order.
 aligned <- scLRcomm:::prepare_data(pairs, panel, libsize, celltype, batch, group)
+# A new ADVI worker receives sparse counts without running prepare_count_input().
+jobs <- scLRcomm:::prepare_data(pairs, panel, libsize, celltype, batch, group, FUN = identity)
+worker <- parallel::makePSOCKcluster(1L)
+remote <- tryCatch({
+  parallel::clusterCall(worker, ".libPaths", .libPaths())
+  parallel::clusterEvalQ(worker, { loadNamespace("scLRcomm"); NULL })
+  parallel::parLapply(worker, jobs, scLRcomm:::prepare_job)
+}, finally = parallel::stopCluster(worker))
+stopifnot(identical(remote, aligned))
+broken <- jobs[[1L]]
+broken$pairs$receptor[1L] <- "absent"
+expect_error(scLRcomm:::prepare_job(broken), "missing from the group's count matrix")
+rownames(broken$counts) <- NULL
+expect_error(scLRcomm:::prepare_job(broken), "counts row names")
+
 reordered <- scLRcomm:::prepare_data(pairs, panel, libsize = c(c = 30, a = 10, b = 20),
                                      celltype = c(b = "B", a = "A", c = "B"),
                                      batch = c(c = "X", b = "Y", a = "X"),

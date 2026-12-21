@@ -125,7 +125,7 @@ if (identical(Sys.getenv("SCLRCOMM_RUN_STAN_TESTS"), "true")) {
   }
 
   # ADVI budgets one fit per worker, even with more parallel chains requested.
-  vi <- fit_communication(pairs[1:2, ], counts, libsize, celltype,
+  vi <- fit_communication(pairs[1:2, ], Matrix::Matrix(counts, sparse = TRUE), libsize, celltype,
                           batch = c("X", "X", "Y", "Y"),
                           group = ids[1:2], cores = 2L,
                           parallel_chains = 4L, advi_iter = 1000L, advi_draws = 8L,
